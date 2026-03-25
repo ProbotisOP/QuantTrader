@@ -1,0 +1,1420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BTC AI Terminal</title>
+<style>
+/* ── Reset & Base ──────────────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --bg:        #0d1117;
+  --surface:   #161b22;
+  --surface2:  #1c2128;
+  --border:    #21262d;
+  --border2:   #30363d;
+  --text:      #e6edf3;
+  --muted:     #7d8590;
+  --faint:     #3d444d;
+  --green:     #3fb950;
+  --green-dim: #1a4a26;
+  --red:       #f85149;
+  --red-dim:   #4a1a1a;
+  --yellow:    #d29922;
+  --yellow-dim:#3d2e00;
+  --blue:      #58a6ff;
+  --blue-dim:  #0c2d6b;
+  --purple:    #bc8cff;
+  --orange:    #f0883e;
+  --cyan:      #39c5cf;
+  --font: 'SF Mono', 'Fira Code', 'Cascadia Code', 'Consolas', monospace;
+}
+html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 12px; }
+
+/* ── Layout ────────────────────────────────────────────────────────────── */
+.app {
+  display: grid;
+  grid-template-rows: 48px 1fr 130px;
+  height: 100vh;
+  gap: 1px;
+  background: var(--border);
+}
+.terminal-body {
+  display: grid;
+  grid-template-columns: 238px 1fr 282px;
+  gap: 1px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+/* ── Header ────────────────────────────────────────────────────────────── */
+header {
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  gap: 20px;
+  border-bottom: 1px solid var(--border2);
+}
+.logo {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--blue);
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+.logo span { color: var(--purple); }
+.header-price {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.header-change { font-size: 12px; font-weight: 600; padding: 2px 7px; border-radius: 4px; }
+.header-change.pos { color: var(--green); background: var(--green-dim); }
+.header-change.neg { color: var(--red); background: var(--red-dim); }
+
+.hbar-divider { width: 1px; height: 24px; background: var(--border2); }
+
+.hbadge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 3px 8px;
+  border-radius: 3px;
+  border: 1px solid;
+}
+.hbadge.ranging  { color: var(--yellow); border-color: var(--yellow); background: var(--yellow-dim); }
+.hbadge.trending { color: var(--green);  border-color: var(--green);  background: var(--green-dim); }
+.hbadge.mixed    { color: var(--muted);  border-color: var(--faint);  background: transparent; }
+
+.header-stat { display: flex; flex-direction: column; gap: 1px; }
+.header-stat .label { font-size: 9px; color: var(--muted); letter-spacing: 0.08em; }
+.header-stat .val   { font-size: 12px; font-weight: 600; }
+
+.ws-dot {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.ws-dot .dot {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+  transition: background 0.3s;
+}
+.ws-dot.live .dot { background: var(--green); box-shadow: 0 0 6px var(--green); }
+.ws-dot.live { color: var(--green); }
+
+/* ── Panels ────────────────────────────────────────────────────────────── */
+.panel {
+  background: var(--bg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.panel-header {
+  padding: 8px 10px 6px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+.panel-body { flex: 1; overflow-y: auto; padding: 0; }
+.panel-body::-webkit-scrollbar { width: 3px; }
+.panel-body::-webkit-scrollbar-thumb { background: var(--border2); }
+
+/* ── LEFT PANEL ────────────────────────────────────────────────────────── */
+.left-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--border);
+  overflow: hidden;
+}
+.left-panel .panel { flex: 1; }
+
+/* Agent rows */
+.agent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  transition: background 0.15s;
+}
+.agent-row:hover { background: var(--surface2); }
+.agent-dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--faint);
+}
+.agent-dot.high   { background: var(--green); }
+.agent-dot.medium { background: var(--yellow); }
+.agent-dot.low    { background: var(--red); }
+.agent-dot.pending { background: var(--faint); }
+.agent-name  { flex: 1; color: var(--text); font-size: 10px; }
+.agent-conf  { font-size: 10px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.agent-intent { font-size: 9px; color: var(--muted); padding: 2px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 130px; }
+
+/* Intelligence rows */
+.intel-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  gap: 8px;
+}
+.intel-label { font-size: 9px; color: var(--muted); letter-spacing: 0.06em; flex-shrink: 0; }
+.intel-val   { font-size: 11px; font-weight: 600; text-align: right; }
+.intel-val.green  { color: var(--green); }
+.intel-val.yellow { color: var(--yellow); }
+.intel-val.red    { color: var(--red); }
+.intel-val.blue   { color: var(--blue); }
+.intel-val.purple { color: var(--purple); }
+.intel-val.muted  { color: var(--muted); }
+
+.lifecycle-setup {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.lifecycle-setup .setup-header {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 3px;
+}
+.setup-id    { font-size: 9px; color: var(--muted); }
+.setup-state {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 2px;
+}
+.setup-state.forming    { color: var(--yellow); background: var(--yellow-dim); }
+.setup-state.confirming { color: var(--blue); background: var(--blue-dim); }
+.setup-state.triggered  { color: var(--green); background: var(--green-dim); }
+.setup-progress {
+  height: 3px;
+  background: var(--border2);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.setup-progress-bar {
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.5s;
+}
+
+/* ── CENTER PANEL ──────────────────────────────────────────────────────── */
+.center-panel {
+  display: grid;
+  grid-template-rows: 1fr 220px;
+  gap: 1px;
+  background: var(--border);
+  overflow: hidden;
+}
+.chart-container {
+  background: var(--bg);
+  position: relative;
+  overflow: hidden;
+}
+#main-chart { width: 100%; height: 100%; }
+
+.chart-overlay-bar {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  padding: 6px 10px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  background: linear-gradient(to bottom, rgba(13,17,23,0.9) 0%, transparent 100%);
+  z-index: 10;
+  pointer-events: none;
+}
+.chart-badge {
+  font-size: 9px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+/* Signal panel */
+.signal-panel {
+  background: var(--bg);
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 1px;
+  background: var(--border);
+}
+.signal-box {
+  background: var(--bg);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.signal-box-header {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+
+/* Big signal action display */
+.signal-action-display {
+  text-align: center;
+  padding: 12px;
+}
+.signal-action-badge {
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  padding: 8px 20px;
+  border-radius: 6px;
+  border: 2px solid;
+  display: inline-block;
+  margin-bottom: 8px;
+}
+.signal-action-badge.LONG  { color: var(--green); border-color: var(--green); background: var(--green-dim); }
+.signal-action-badge.SHORT { color: var(--red);   border-color: var(--red);   background: var(--red-dim); }
+.signal-action-badge.WAIT  { color: var(--muted); border-color: var(--faint); background: transparent; font-size: 20px; }
+
+.conf-bar-wrap { margin-top: 6px; }
+.conf-bar-label { display: flex; justify-content: space-between; margin-bottom: 3px; font-size: 9px; color: var(--muted); }
+.conf-bar { height: 4px; background: var(--border2); border-radius: 2px; overflow: hidden; }
+.conf-bar-fill { height: 100%; border-radius: 2px; transition: width 0.5s, background 0.5s; }
+
+/* Signal levels */
+.level-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--border);
+}
+.level-row:last-child { border-bottom: none; }
+.level-label { font-size: 9px; color: var(--muted); letter-spacing: 0.06em; }
+.level-val   { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.level-val.entry  { color: var(--yellow); }
+.level-val.sl     { color: var(--red); }
+.level-val.tp     { color: var(--green); }
+.level-val.rr     { color: var(--blue); }
+
+/* Reasoning list */
+.reason-item {
+  font-size: 9px;
+  color: var(--muted);
+  padding: 3px 0;
+  padding-left: 12px;
+  position: relative;
+  border-bottom: 1px solid var(--border);
+  line-height: 1.4;
+}
+.reason-item:last-child { border-bottom: none; }
+.reason-item::before {
+  content: '▸';
+  position: absolute;
+  left: 0;
+  color: var(--green);
+}
+.reason-item.rejection::before { content: '✕'; color: var(--red); }
+.reason-item.rejection { color: var(--red); opacity: 0.7; }
+
+/* Quality badge */
+.quality-badge {
+  font-size: 22px;
+  font-weight: 900;
+  padding: 4px 12px;
+  border-radius: 4px;
+  border: 2px solid;
+  display: inline-block;
+  text-align: center;
+}
+.quality-badge.Aplus { color: var(--green); border-color: var(--green); background: var(--green-dim); }
+.quality-badge.A     { color: var(--green); border-color: var(--green); background: transparent; }
+.quality-badge.B     { color: var(--yellow); border-color: var(--yellow); background: var(--yellow-dim); }
+.quality-badge.C     { color: var(--muted); border-color: var(--faint); background: transparent; }
+
+.quality-dimension {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--border);
+}
+.quality-dimension:last-child { border-bottom: none; }
+.dim-label { font-size: 9px; color: var(--muted); flex: 1; }
+.dim-bar   { width: 60px; height: 3px; background: var(--border2); border-radius: 2px; overflow: hidden; }
+.dim-fill  { height: 100%; border-radius: 2px; }
+.dim-val   { font-size: 9px; width: 28px; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ── RIGHT PANEL ───────────────────────────────────────────────────────── */
+.right-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--border);
+  overflow: hidden;
+}
+.right-panel .panel { flex-shrink: 0; }
+.right-panel .panel.grow { flex: 1; }
+
+/* Order book */
+.ob-container { padding: 4px 0; }
+.ob-side-label {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 3px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.ob-side-label.ask { color: var(--red); }
+.ob-side-label.bid { color: var(--green); }
+.ob-row {
+  display: grid;
+  grid-template-columns: 1fr 80px 70px;
+  padding: 2px 10px;
+  gap: 6px;
+  position: relative;
+  cursor: default;
+}
+.ob-row:hover { background: var(--surface2); }
+.ob-depth-bar {
+  position: absolute;
+  top: 0; bottom: 0;
+  right: 0;
+  opacity: 0.12;
+  pointer-events: none;
+}
+.ob-depth-bar.ask { background: var(--red); }
+.ob-depth-bar.bid { background: var(--green); }
+.ob-price { font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; z-index: 1; }
+.ob-price.ask { color: var(--red); }
+.ob-price.bid { color: var(--green); }
+.ob-qty   { font-size: 10px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; z-index: 1; }
+.ob-total { font-size: 9px;  color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; z-index: 1; }
+.ob-spread {
+  text-align: center;
+  padding: 3px 0;
+  font-size: 10px;
+  color: var(--yellow);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+/* Volume / Whale panel */
+.whale-stat {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.whale-label { font-size: 9px; color: var(--muted); }
+.whale-val   { font-size: 11px; font-weight: 600; }
+.cvd-bar-wrap { padding: 6px 10px; border-bottom: 1px solid var(--border); }
+.cvd-label { font-size: 9px; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; }
+.cvd-track { height: 6px; background: var(--border2); border-radius: 3px; overflow: hidden; position: relative; }
+.cvd-fill-buy  { position: absolute; left: 0; top: 0; height: 100%; border-radius: 3px; background: var(--green); transition: width 0.5s; }
+.cvd-fill-sell { position: absolute; right: 0; top: 0; height: 100%; border-radius: 3px; background: var(--red); }
+
+/* Liquidity zones mini */
+.liq-zone {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 3px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.liq-level { font-size: 10px; font-weight: 600; color: var(--purple); }
+.liq-vol   { font-size: 9px; color: var(--muted); }
+
+/* Sentiment / Fear Greed */
+.fg-meter-wrap { padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.fg-label { font-size: 9px; color: var(--muted); margin-bottom: 5px; display: flex; justify-content: space-between; }
+.fg-track {
+  height: 8px;
+  border-radius: 4px;
+  background: linear-gradient(to right, var(--red), var(--yellow), var(--green));
+  position: relative;
+  margin-bottom: 4px;
+}
+.fg-needle {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 14px;
+  background: white;
+  border-radius: 1px;
+  transform: translateX(-50%);
+  transition: left 0.5s;
+}
+.fg-value-label { font-size: 10px; font-weight: 700; text-align: center; }
+.headline-item {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 9px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.headline-item .hl-sentiment {
+  font-size: 8px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 2px;
+  float: right;
+  margin-left: 4px;
+}
+.hl-sentiment.bullish { background: var(--green-dim); color: var(--green); }
+.hl-sentiment.bearish { background: var(--red-dim); color: var(--red); }
+.hl-sentiment.neutral { background: var(--surface2); color: var(--muted); }
+
+/* ── FOOTER — Signal History ───────────────────────────────────────────── */
+footer {
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.footer-header {
+  padding: 5px 12px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  border-top: 1px solid var(--border2);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+.signal-history-list {
+  flex: 1;
+  overflow-x: auto;
+  overflow-y: hidden;
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+  background: var(--border);
+  padding: 1px;
+}
+.signal-history-list::-webkit-scrollbar { height: 3px; }
+.signal-history-list::-webkit-scrollbar-thumb { background: var(--border2); }
+.history-card {
+  flex-shrink: 0;
+  width: 200px;
+  background: var(--surface);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-left: 3px solid;
+}
+.history-card.LONG  { border-left-color: var(--green); }
+.history-card.SHORT { border-left-color: var(--red); }
+.hcard-header { display: flex; justify-content: space-between; align-items: center; }
+.hcard-dir  { font-size: 11px; font-weight: 700; }
+.hcard-dir.LONG  { color: var(--green); }
+.hcard-dir.SHORT { color: var(--red); }
+.hcard-time { font-size: 9px; color: var(--muted); }
+.hcard-conf { font-size: 9px; color: var(--muted); }
+.hcard-price { font-size: 10px; color: var(--text); font-variant-numeric: tabular-nums; }
+.hcard-rr   { font-size: 9px; color: var(--blue); }
+.hcard-grade { font-size: 9px; }
+.empty-history { color: var(--faint); font-size: 10px; padding: 10px 16px; align-self: center; }
+
+/* ── Scrollbar global ──────────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 4px; height: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 2px; }
+
+/* ── Utility ────────────────────────────────────────────────────────────── */
+.tag {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 2px;
+  letter-spacing: 0.06em;
+}
+.tag.green  { color: var(--green); background: var(--green-dim); }
+.tag.red    { color: var(--red);   background: var(--red-dim); }
+.tag.yellow { color: var(--yellow); background: var(--yellow-dim); }
+.tag.blue   { color: var(--blue); background: var(--blue-dim); }
+.tag.muted  { color: var(--muted); background: var(--surface2); }
+
+.no-data { color: var(--faint); font-size: 10px; padding: 10px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="app">
+
+<!-- ── HEADER ──────────────────────────────────────────────────────────── -->
+<header>
+  <div class="logo">◈ BTC<span>/USDT</span> AI TERMINAL</div>
+  <div class="header-price" id="h-price">$--,---</div>
+  <div class="header-change" id="h-change">--</div>
+  <div class="hbar-divider"></div>
+  <div class="hbadge ranging" id="h-regime">---</div>
+  <div class="hbar-divider"></div>
+  <div class="header-stat">
+    <span class="label">THRESHOLD</span>
+    <span class="val" id="h-threshold" style="color:var(--blue)">--</span>
+  </div>
+  <div class="header-stat">
+    <span class="label">SIGNAL</span>
+    <span class="val" id="h-signal" style="color:var(--muted)">WAIT</span>
+  </div>
+  <div class="header-stat">
+    <span class="label">QUALITY</span>
+    <span class="val" id="h-quality" style="color:var(--muted)">--</span>
+  </div>
+  <div class="header-stat">
+    <span class="label">RSI</span>
+    <span class="val" id="h-rsi" style="color:var(--muted)">--</span>
+  </div>
+  <div class="header-stat">
+    <span class="label">4H TREND</span>
+    <span class="val" id="h-trend4h" style="color:var(--muted)">--</span>
+  </div>
+  <div class="ws-dot" id="ws-status">
+    <div class="dot"></div>
+    <span>CONNECTING</span>
+  </div>
+</header>
+
+<!-- ── TERMINAL BODY ───────────────────────────────────────────────────── -->
+<div class="terminal-body">
+
+  <!-- LEFT PANEL -->
+  <div class="left-panel">
+
+    <!-- Agents -->
+    <div class="panel" style="flex:0 0 auto; max-height: 50%;">
+      <div class="panel-header">● AGENTS</div>
+      <div class="panel-body" id="agents-list"></div>
+    </div>
+
+    <!-- Intelligence -->
+    <div class="panel" style="flex:1; overflow:hidden;">
+      <div class="panel-header">◈ INTELLIGENCE</div>
+      <div class="panel-body" id="intel-panel"></div>
+    </div>
+
+  </div>
+
+  <!-- CENTER PANEL -->
+  <div class="center-panel">
+
+    <!-- Chart -->
+    <div class="chart-container">
+      <div class="chart-overlay-bar" id="chart-overlay-bar">
+        <span class="chart-badge" style="background:rgba(88,166,255,0.15);color:var(--blue);border:1px solid var(--blue)">BTC/USDT · 15m</span>
+        <span class="chart-badge" id="cb-ema20" style="background:transparent;color:var(--yellow);border:1px solid var(--yellow)">EMA20 --</span>
+        <span class="chart-badge" id="cb-ema50" style="background:transparent;color:var(--orange);border:1px solid var(--orange)">EMA50 --</span>
+        <span class="chart-badge" id="cb-vwap"  style="background:transparent;color:var(--purple);border:1px solid var(--purple)">VWAP --</span>
+        <span class="chart-badge" id="cb-atr"   style="background:transparent;color:var(--muted);border:1px solid var(--faint)">ATR --</span>
+      </div>
+      <div id="main-chart"></div>
+    </div>
+
+    <!-- Signal Panel (3 columns) -->
+    <div class="signal-panel">
+
+      <!-- Col 1: Action + Confidence + Levels -->
+      <div class="signal-box">
+        <div class="signal-box-header">SIGNAL</div>
+        <div style="text-align:center; padding: 4px 0 8px;">
+          <div class="signal-action-badge WAIT" id="sig-badge">WAIT</div>
+          <div style="font-size:9px; color:var(--muted); margin-top:4px;" id="sig-regime-label">— analyzing —</div>
+        </div>
+        <div class="conf-bar-wrap">
+          <div class="conf-bar-label">
+            <span>CONFIDENCE</span>
+            <span id="sig-conf-val">0%</span>
+          </div>
+          <div class="conf-bar"><div class="conf-bar-fill" id="sig-conf-bar" style="width:0%;background:var(--faint)"></div></div>
+          <div class="conf-bar-label" style="margin-top:4px;">
+            <span>THRESHOLD</span>
+            <span id="sig-thresh-val">--</span>
+          </div>
+          <div class="conf-bar"><div class="conf-bar-fill" id="sig-thresh-bar" style="width:0%;background:var(--blue)"></div></div>
+        </div>
+      </div>
+
+      <!-- Col 2: Levels -->
+      <div class="signal-box">
+        <div class="signal-box-header">LEVELS</div>
+        <div id="sig-levels">
+          <div class="level-row"><span class="level-label">ENTRY</span><span class="level-val entry" id="sig-entry">--</span></div>
+          <div class="level-row"><span class="level-label">STOP LOSS</span><span class="level-val sl" id="sig-sl">--</span></div>
+          <div class="level-row"><span class="level-label">TP1</span><span class="level-val tp" id="sig-tp1">--</span></div>
+          <div class="level-row"><span class="level-label">TP2</span><span class="level-val tp" id="sig-tp2">--</span></div>
+          <div class="level-row"><span class="level-label">R:R</span><span class="level-val rr" id="sig-rr">--</span></div>
+          <div class="level-row"><span class="level-label">SIZE BTC</span><span class="level-val" style="color:var(--text)" id="sig-size">--</span></div>
+          <div class="level-row"><span class="level-label">RISK USD</span><span class="level-val" style="color:var(--orange)" id="sig-risk">--</span></div>
+        </div>
+      </div>
+
+      <!-- Col 3: Quality + Reasoning -->
+      <div class="signal-box" style="overflow:hidden;">
+        <div class="signal-box-header" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>QUALITY</span>
+          <span class="quality-badge C" id="sig-quality-badge">C</span>
+        </div>
+        <div id="quality-dimensions" style="margin-bottom:8px;"></div>
+        <div class="signal-box-header" style="margin-top:4px;">REASONING</div>
+        <div id="sig-reasoning" style="overflow-y:auto; max-height: 90px;"></div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- RIGHT PANEL -->
+  <div class="right-panel">
+
+    <!-- Order Book -->
+    <div class="panel" style="flex: 0 0 auto; max-height: 55%;">
+      <div class="panel-header">⬡ ORDER BOOK  <span style="float:right;color:var(--faint)" id="ob-spread-header"></span></div>
+      <div class="panel-body" id="order-book-panel"></div>
+    </div>
+
+    <!-- Volume / Whale -->
+    <div class="panel grow">
+      <div class="panel-header">🐋 VOLUME · WHALE · DELTA</div>
+      <div class="panel-body" id="whale-panel"></div>
+    </div>
+
+    <!-- Sentiment -->
+    <div class="panel" style="flex: 0 0 auto;">
+      <div class="panel-header">◉ SENTIMENT</div>
+      <div class="panel-body" id="sentiment-panel"></div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ── FOOTER — Signal History ─────────────────────────────────────────── -->
+<footer>
+  <div class="footer-header">▶ SIGNAL HISTORY — Last 50 Trades</div>
+  <div class="signal-history-list" id="signal-history"></div>
+</footer>
+
+</div><!-- .app -->
+
+<script src="/static/plotly.min.js"></script>
+<script>
+"use strict";
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+const $ = id => document.getElementById(id);
+const fmt  = n  => n == null ? '--' : (+n).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
+const fmtP = n  => n == null ? '--' : (+n).toFixed(1) + '%';
+const fmtN = n  => n == null ? '--' : (+n).toFixed(2);
+const fmtI = n  => n == null ? '--' : Math.round(+n).toLocaleString();
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+const colorFor = v => v > 0.7 ? 'var(--green)' : v > 0.4 ? 'var(--yellow)' : 'var(--red)';
+
+function ema(values, period) {
+  if (!values || values.length < period) return values.map(() => null);
+  const k = 2 / (period + 1), result = [values[0]];
+  for (let i = 1; i < values.length; i++)
+    result.push(values[i] * k + result[i-1] * (1-k));
+  return result;
+}
+function rsiCalc(closes, period=14) {
+  if (!closes || closes.length < period+1) return closes.map(() => null);
+  const d = closes.slice(1).map((c,i) => c - closes[i]);
+  const g = d.map(v => v > 0 ? v : 0), l = d.map(v => v < 0 ? -v : 0);
+  let ag = g.slice(0,period).reduce((a,b)=>a+b)/period;
+  let al = l.slice(0,period).reduce((a,b)=>a+b)/period;
+  const out = new Array(period+1).fill(null);
+  out.push(100 - 100/(1+ag/(al||1e-9)));
+  for (let i = period; i < d.length; i++) {
+    ag = (ag*(period-1)+g[i])/period;
+    al = (al*(period-1)+l[i])/period;
+    out.push(100 - 100/(1+ag/(al||1e-9)));
+  }
+  return out;
+}
+function macdCalc(closes) {
+  const e12 = ema(closes,12), e26 = ema(closes,26);
+  const ml = e12.map((v,i) => v==null||e26[i]==null ? null : v-e26[i]);
+  const sl = ema(ml.map(v=>v??0),9);
+  const hist = ml.map((v,i)=>v==null||sl[i]==null ? null : v-sl[i]);
+  return {ml, sl, hist};
+}
+function vwapCalc(candles) {
+  if (!candles || !candles.length) return [];
+  let cumPV=0, cumV=0;
+  return candles.map(c => {
+    const tp=(c.h+c.l+c.c)/3;
+    cumPV += tp*c.v; cumV += c.v;
+    return cumV > 0 ? cumPV/cumV : null;
+  });
+}
+function timeAgo(ts) {
+  const s = Math.floor((Date.now()-ts)/1000);
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s/60)}m ago`;
+  return `${Math.floor(s/3600)}h ago`;
+}
+
+// ── State ─────────────────────────────────────────────────────────────────────
+let state = { price:0, prevPrice:0, signal:{}, agents:{}, intelligence:{}, market:{}, order_book:{bids:[],asks:[]}, ts:0 };
+let candles = [];
+let chartInitialized = false;
+let signalHistory = [];
+let prevSignalTs = 0;
+
+// ── Chart ─────────────────────────────────────────────────────────────────────
+async function loadCandles() {
+  try {
+    const res = await fetch('/api/candles/15m');
+    const json = await res.json();
+    if (json.data) candles = json.data;
+  } catch(e) { console.error('candle fetch error', e); }
+}
+
+function buildChartTraces() {
+  if (!candles.length) return {traces:[], shapes:[], annotations:[]};
+  const t = candles.map(c=>c.t), o=candles.map(c=>c.o), h=candles.map(c=>c.h);
+  const l=candles.map(c=>c.l), cl=candles.map(c=>c.c), v=candles.map(c=>c.v);
+
+  const e20=ema(cl,20), e50=ema(cl,50), e200=ema(cl,200);
+  const vw=vwapCalc(candles);
+  const rsi_=rsiCalc(cl);
+  const {ml,sl:sigl,hist}=macdCalc(cl);
+
+  const bullColor='#3fb950', bearColor='#f85149';
+  const histColors = hist.map(v=>v==null?'rgba(0,0,0,0)':v>=0?'rgba(63,185,80,0.6)':'rgba(248,81,73,0.6)');
+  const volColors  = cl.map((c,i)=>c>=o[i]?'rgba(63,185,80,0.5)':'rgba(248,81,73,0.5)');
+
+  const sig = state.signal || {};
+  const action = sig.signal;
+  const overlayShapes = [];
+  const overlayAnnotations = [];
+
+  // Support / resistance
+  (state.market.key_resistance||[]).slice(0,3).forEach(lvl => {
+    overlayShapes.push({type:'line',xref:'paper',yref:'y',x0:0,x1:1,y0:lvl,y1:lvl,line:{color:'rgba(248,81,73,0.45)',width:1,dash:'dot'}});
+    overlayAnnotations.push({x:1,xref:'paper',y:lvl,yref:'y',xanchor:'right',text:`R ${fmt(lvl)}`,font:{size:9,color:'rgba(248,81,73,0.7)'},showarrow:false,bgcolor:'rgba(13,17,23,0.8)',borderpad:2});
+  });
+  (state.market.key_support||[]).slice(0,3).forEach(lvl => {
+    overlayShapes.push({type:'line',xref:'paper',yref:'y',x0:0,x1:1,y0:lvl,y1:lvl,line:{color:'rgba(63,185,80,0.45)',width:1,dash:'dot'}});
+    overlayAnnotations.push({x:1,xref:'paper',y:lvl,yref:'y',xanchor:'right',text:`S ${fmt(lvl)}`,font:{size:9,color:'rgba(63,185,80,0.7)'},showarrow:false,bgcolor:'rgba(13,17,23,0.8)',borderpad:2});
+  });
+
+  // Breakout level
+  const bo = state.market.breakout_setup;
+  if (bo && bo.setup) {
+    overlayShapes.push({type:'line',xref:'paper',yref:'y',x0:0,x1:1,y0:bo.breakout_level,y1:bo.breakout_level,line:{color:'rgba(240,136,62,0.8)',width:1.5,dash:'dashdot'}});
+    overlayAnnotations.push({x:0.01,xref:'paper',y:bo.breakout_level,yref:'y',text:`⚡ BO ${fmt(bo.breakout_level)}`,font:{size:9,color:'var(--orange)'},showarrow:false,bgcolor:'rgba(13,17,23,0.85)',borderpad:2});
+  }
+
+  // Absorption zone
+  const abs = state.market.absorption;
+  if (abs && abs.detected && abs.level) {
+    const cl2 = abs.type === 'bullish_absorption' ? 'rgba(63,185,80,0.25)' : 'rgba(248,81,73,0.25)';
+    overlayShapes.push({type:'rect',xref:'paper',yref:'y',x0:0,x1:1,y0:abs.level*0.9995,y1:abs.level*1.0005,fillcolor:cl2,line:{width:0}});
+    overlayAnnotations.push({x:0.01,xref:'paper',y:abs.level,yref:'y',text:`◎ ABS ${fmt(abs.level)}`,font:{size:9,color:abs.type==='bullish_absorption'?'var(--green)':'var(--red)'},showarrow:false,bgcolor:'rgba(13,17,23,0.85)',borderpad:2});
+  }
+
+  // Active signal overlays
+  if (action === 'LONG' || action === 'SHORT') {
+    const ez = sig.entry_zone||[];
+    const sl = sig.stop_loss, tp1=(sig.take_profit||[])[0], tp2=(sig.take_profit||[])[1];
+    const isLong = action==='LONG';
+    const entryC = 'rgba(210,153,34,0.18)';
+    if (ez.length===2) {
+      overlayShapes.push({type:'rect',xref:'paper',yref:'y',x0:0,x1:1,y0:ez[0],y1:ez[1],fillcolor:entryC,line:{color:'rgba(210,153,34,0.5)',width:1}});
+      overlayAnnotations.push({x:0.5,xref:'paper',y:(ez[0]+ez[1])/2,yref:'y',text:`ENTRY ${action}`,font:{size:10,color:'var(--yellow)',family:'SF Mono,monospace'},showarrow:false,bgcolor:'rgba(13,17,23,0.9)',borderpad:3});
+    }
+    if (sl) {
+      overlayShapes.push({type:'line',xref:'paper',yref:'y',x0:0,x1:1,y0:sl,y1:sl,line:{color:'rgba(248,81,73,0.9)',width:1.5}});
+      overlayAnnotations.push({x:0.01,xref:'paper',y:sl,yref:'y',text:`SL ${fmt(sl)}`,font:{size:9,color:'var(--red)'},showarrow:false,bgcolor:'rgba(13,17,23,0.9)',borderpad:2});
+    }
+    if (tp1) {
+      overlayShapes.push({type:'line',xref:'paper',yref:'y',x0:0,x1:1,y0:tp1,y1:tp1,line:{color:'rgba(63,185,80,0.6)',width:1,dash:'dot'}});
+      overlayAnnotations.push({x:0.01,xref:'paper',y:tp1,yref:'y',text:`TP1 ${fmt(tp1)}`,font:{size:9,color:'var(--green)'},showarrow:false,bgcolor:'rgba(13,17,23,0.9)',borderpad:2});
+    }
+    if (tp2) {
+      overlayShapes.push({type:'line',xref:'paper',yref:'y',x0:0,x1:1,y0:tp2,y1:tp2,line:{color:'rgba(63,185,80,0.9)',width:1.5,dash:'dot'}});
+      overlayAnnotations.push({x:0.01,xref:'paper',y:tp2,yref:'y',text:`TP2 ${fmt(tp2)}`,font:{size:9,color:'var(--green)'},showarrow:false,bgcolor:'rgba(13,17,23,0.9)',borderpad:2});
+    }
+  }
+
+  // Liquidity zones
+  (state.market.liquidity_zones||[]).forEach(z => {
+    overlayShapes.push({type:'rect',xref:'paper',yref:'y',x0:0,x1:1,y0:z.low,y1:z.high,fillcolor:'rgba(188,140,255,0.07)',line:{width:0}});
+  });
+
+  window._chartShapes = overlayShapes;
+  window._chartAnnotations = overlayAnnotations;
+
+  return {
+    traces: [
+      { type:'candlestick', x:t, open:o, high:h, low:l, close:cl, name:'BTCUSDT', xaxis:'x', yaxis:'y',
+        increasing:{line:{color:bullColor},fillcolor:'rgba(63,185,80,0.7)'},
+        decreasing:{line:{color:bearColor},fillcolor:'rgba(248,81,73,0.7)'},
+        whiskerwidth:0 },
+      { type:'scatter', x:t, y:e20,  name:'EMA20',  line:{color:'#d29922',width:1.2}, xaxis:'x', yaxis:'y', hoverinfo:'skip' },
+      { type:'scatter', x:t, y:e50,  name:'EMA50',  line:{color:'#f0883e',width:1.5}, xaxis:'x', yaxis:'y', hoverinfo:'skip' },
+      { type:'scatter', x:t, y:e200, name:'EMA200', line:{color:'#e63946',width:1.8}, xaxis:'x', yaxis:'y', hoverinfo:'skip' },
+      { type:'scatter', x:t, y:vw,   name:'VWAP',   line:{color:'#bc8cff',width:1.2,dash:'dot'}, xaxis:'x', yaxis:'y', hoverinfo:'skip' },
+      { type:'bar',     x:t, y:v,    name:'Volume', marker:{color:volColors}, xaxis:'x', yaxis:'y2', hoverinfo:'skip', showlegend:false },
+      { type:'scatter', x:t, y:rsi_, name:'RSI',    line:{color:'#7e57c2',width:1.2}, xaxis:'x', yaxis:'y3', hoverinfo:'skip' },
+      { type:'bar',     x:t, y:hist, name:'MACD H', marker:{color:histColors}, xaxis:'x', yaxis:'y4', hoverinfo:'skip', showlegend:false },
+      { type:'scatter', x:t, y:ml,   name:'MACD',   line:{color:'#42a5f5',width:1}, xaxis:'x', yaxis:'y4', hoverinfo:'skip' },
+      { type:'scatter', x:t, y:sigl, name:'Signal', line:{color:'#f85149',width:1}, xaxis:'x', yaxis:'y4', hoverinfo:'skip' },
+    ],
+    shapes: overlayShapes,
+    annotations: overlayAnnotations,
+  };
+}
+
+function renderChart() {
+  const container = $('main-chart');
+  if (!container) return;
+  if (typeof Plotly === 'undefined') return;
+  const {traces, shapes, annotations} = buildChartTraces();
+  if (!traces || !traces[0]) return;
+
+  const layout = {
+    paper_bgcolor: 'transparent',
+    plot_bgcolor:  '#0d1117',
+    font: {color:'#7d8590', family:'SF Mono,monospace', size:10},
+    margin: {l:55, r:10, t:28, b:25},
+    showlegend: false,
+    xaxis:  {rangeslider:{visible:false}, gridcolor:'rgba(48,54,61,0.5)', linecolor:'#21262d', tickfont:{size:9}, showgrid:true},
+    yaxis:  {domain:[0.38,1.00], side:'right', gridcolor:'rgba(48,54,61,0.5)', linecolor:'#21262d', tickfont:{size:9}, tickformat:',.0f'},
+    yaxis2: {domain:[0.24,0.37], overlaying:false, side:'right', gridcolor:'rgba(48,54,61,0.3)', linecolor:'#21262d', tickfont:{size:8}},
+    yaxis3: {domain:[0.13,0.23], overlaying:false, side:'right', gridcolor:'rgba(48,54,61,0.3)', linecolor:'#21262d', tickfont:{size:8}, range:[0,100]},
+    yaxis4: {domain:[0.00,0.12], overlaying:false, side:'right', gridcolor:'rgba(48,54,61,0.3)', linecolor:'#21262d', tickfont:{size:8}},
+    shapes,
+    annotations,
+    hovermode: 'x unified',
+    hoverlabel: {bgcolor:'#1c2128', bordercolor:'#30363d', font:{color:'#e6edf3', size:10}},
+  };
+  const config = {displayModeBar:false, responsive:true};
+
+  if (!chartInitialized) {
+    Plotly.newPlot('main-chart', traces, layout, config);
+    chartInitialized = true;
+  } else {
+    Plotly.react('main-chart', traces, layout, config);
+  }
+
+  // Update overlay badges
+  const last = candles[candles.length-1];
+  const e20v = ema(candles.map(c=>c.c),20).at(-1);
+  const e50v = ema(candles.map(c=>c.c),50).at(-1);
+  const vwv  = vwapCalc(candles).at(-1);
+  if ($('cb-ema20')) $('cb-ema20').textContent = `EMA20 ${fmt(e20v)}`;
+  if ($('cb-ema50')) $('cb-ema50').textContent = `EMA50 ${fmt(e50v)}`;
+  if ($('cb-vwap'))  $('cb-vwap').textContent  = `VWAP ${fmt(vwv)}`;
+  if ($('cb-atr') && state.market.atr) $('cb-atr').textContent = `ATR ${fmt(state.market.atr)}`;
+}
+
+// ── Render Functions ──────────────────────────────────────────────────────────
+
+function renderHeader() {
+  const p = state.price;
+  const prev = state.prevPrice || p;
+  const chg = prev > 0 ? ((p-prev)/prev*100) : 0;
+  const el = $('h-price');
+  if (el) {
+    el.textContent = '$' + p.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+    el.style.color = p > prev ? 'var(--green)' : p < prev ? 'var(--red)' : 'var(--text)';
+  }
+  const chgEl = $('h-change');
+  if (chgEl) {
+    const sign = chg >= 0 ? '+' : '';
+    chgEl.textContent = `${sign}${chg.toFixed(3)}%`;
+    chgEl.className = `header-change ${chg >= 0 ? 'pos' : 'neg'}`;
+  }
+  const m = state.market;
+  const intel = state.intelligence;
+  const regime = intel?.regime || 'unknown';
+  const regimeEl = $('h-regime');
+  if (regimeEl) {
+    regimeEl.textContent = regime.toUpperCase();
+    regimeEl.className = `hbadge ${regime}`;
+  }
+  if ($('h-threshold') && intel?.threshold) $('h-threshold').textContent = (+intel.threshold).toFixed(2);
+  const sig = state.signal || {};
+  const sigEl = $('h-signal');
+  if (sigEl) {
+    const action = sig.signal || 'WAIT';
+    sigEl.textContent = action;
+    sigEl.style.color = action==='LONG'?'var(--green)':action==='SHORT'?'var(--red)':'var(--muted)';
+  }
+  const qEl = $('h-quality');
+  if (qEl) {
+    const grade = sig.quality?.grade || intel?.trade_quality?.grade || 'C';
+    qEl.textContent = grade;
+    qEl.style.color = grade==='A+'||grade==='A'?'var(--green)':grade==='B'?'var(--yellow)':'var(--muted)';
+  }
+  if ($('h-rsi') && m.rsi != null) {
+    $('h-rsi').textContent = (+m.rsi).toFixed(1);
+    $('h-rsi').style.color = m.rsi>70?'var(--red)':m.rsi<30?'var(--green)':'var(--text)';
+  }
+  if ($('h-trend4h') && m.trend_4h) {
+    $('h-trend4h').textContent = m.trend_4h.toUpperCase();
+    $('h-trend4h').style.color = m.trend_4h==='bullish'?'var(--green)':m.trend_4h==='bearish'?'var(--red)':'var(--muted)';
+  }
+}
+
+function renderAgents() {
+  const el = $('agents-list'); if (!el) return;
+  const agents = state.agents || {};
+  const ORDER = ['structure','pattern','indicators','volume_whale','sentiment','adaptive_confidence','entry_optimizer','trade_quality','strategy','setup_lifecycle'];
+  const NAMES = {structure:'Structure',pattern:'Pattern',indicators:'Indicators',volume_whale:'Volume/Whale',sentiment:'Sentiment',adaptive_confidence:'Adaptive Conf',entry_optimizer:'Entry Optimizer',trade_quality:'Trade Quality',strategy:'Strategy',setup_lifecycle:'Lifecycle',risk:'Risk'};
+
+  el.innerHTML = ORDER.map(k => {
+    const a = agents[k] || {};
+    const conf = a.confidence ?? 0;
+    const dotClass = a.error ? 'low' : conf >= 0.7 ? 'high' : conf >= 0.4 ? 'medium' : conf > 0 ? 'low' : 'pending';
+    const intent = (a.intent||'pending').replace(/_/g,' ');
+    return `<div class="agent-row">
+      <div class="agent-dot ${dotClass}"></div>
+      <span class="agent-name">${NAMES[k]||k}</span>
+      <span class="agent-conf">${conf>0?(conf*100).toFixed(0)+'%':a.error?'ERR':'—'}</span>
+    </div>
+    <div style="padding:1px 10px 4px 24px; border-bottom:1px solid var(--border);">
+      <span class="agent-intent">${intent}</span>
+    </div>`;
+  }).join('');
+}
+
+function renderIntelligence() {
+  const el = $('intel-panel'); if (!el) return;
+  const intel = state.intelligence || {};
+  const m = state.market || {};
+  const rows = [];
+
+  // Adaptive confidence
+  const thresh = intel.threshold;
+  rows.push(`<div class="intel-row"><span class="intel-label">REGIME</span><span class="intel-val ${intel.regime==='trending'?'green':intel.regime==='ranging'?'yellow':'muted'}">${(intel.regime||'--').toUpperCase()}</span></div>`);
+  rows.push(`<div class="intel-row"><span class="intel-label">DYN THRESHOLD</span><span class="intel-val blue">${thresh?thresh.toFixed(3):'--'}</span></div>`);
+
+  // Adaptive factors
+  const factors = intel.adaptive_factors || {};
+  Object.entries(factors).forEach(([k,v]) => {
+    const val = (v||'').split('→').pop()?.trim() || v;
+    const col = val.includes('+') ? 'red' : val.includes('-') ? 'green' : 'muted';
+    rows.push(`<div class="intel-row"><span class="intel-label" style="font-size:8px">${k.toUpperCase()}</span><span class="intel-val ${col}" style="font-size:9px">${val}</span></div>`);
+  });
+
+  rows.push(`<div class="panel-header" style="margin:4px 0 0;">ENTRY OPTIMIZER</div>`);
+  const eo = intel.entry_optimizer || {};
+  rows.push(`<div class="intel-row"><span class="intel-label">TYPE</span><span class="intel-val ${eo.entry_type==='wait'?'muted':'blue'}">${(eo.entry_type||'wait').replace(/_/g,' ').toUpperCase()}</span></div>`);
+  rows.push(`<div class="intel-row"><span class="intel-label">QUALITY</span><span class="intel-val ${eo.quality>0.6?'green':eo.quality>0.3?'yellow':'muted'}">${eo.quality!=null?(+eo.quality*100).toFixed(0)+'%':'--'}</span></div>`);
+  if (eo.entry_price) rows.push(`<div class="intel-row"><span class="intel-label">ENTRY PRICE</span><span class="intel-val yellow">$${fmt(eo.entry_price)}</span></div>`);
+  if (eo.microstructure?.pattern) rows.push(`<div class="intel-row"><span class="intel-label">MICRO</span><span class="intel-val ${eo.microstructure.confirmed?'green':'muted'}">${eo.microstructure.pattern.toUpperCase()}</span></div>`);
+
+  // Lifecycle
+  rows.push(`<div class="panel-header" style="margin:4px 0 0;">SETUP LIFECYCLE</div>`);
+  const setups = intel.setups || [];
+  if (!setups.length) {
+    rows.push(`<div class="no-data" style="padding:6px 10px">No active setups</div>`);
+  } else {
+    setups.forEach(s => {
+      const pct = Math.round(s.score*100);
+      const barColor = s.state==='triggered'?'var(--green)':s.state==='confirming'?'var(--blue)':'var(--yellow)';
+      rows.push(`<div class="lifecycle-setup">
+        <div class="setup-header">
+          <span class="setup-id">#${s.id} · ${s.direction} · ${s.age_sec}s</span>
+          <span class="setup-state ${s.state}">${s.state.toUpperCase()}</span>
+        </div>
+        <div class="setup-progress"><div class="setup-progress-bar" style="width:${pct}%;background:${barColor}"></div></div>
+        <div style="font-size:8px;color:var(--muted);margin-top:2px">Score ${pct}% · Level $${fmt(s.breakout_level)}</div>
+      </div>`);
+    });
+  }
+
+  // Pattern info
+  rows.push(`<div class="panel-header" style="margin:4px 0 0;">PATTERN</div>`);
+  rows.push(`<div class="intel-row"><span class="intel-label">PHASE</span><span class="intel-val ${m.structure_phase==='compression'?'green':m.structure_phase==='expansion'?'blue':'muted'}">${(m.structure_phase||'--').toUpperCase()}</span></div>`);
+  rows.push(`<div class="intel-row"><span class="intel-label">ATR</span><span class="intel-val muted">$${m.atr?fmt(m.atr):'--'}</span></div>`);
+  rows.push(`<div class="intel-row"><span class="intel-label">ATR RATIO</span><span class="intel-val ${m.atr_ratio>1.5?'red':m.atr_ratio<0.7?'green':'muted'}">${m.atr_ratio?m.atr_ratio.toFixed(2)+'x':'--'}</span></div>`);
+  const bs = m.breakout_setup;
+  if (bs && bs.setup) rows.push(`<div class="intel-row"><span class="intel-label">BREAKOUT</span><span class="intel-val ${bs.direction==='bullish'?'green':'red'}">$${fmt(bs.breakout_level)}</span></div>`);
+  const vs = m.volatility_squeeze;
+  if (vs && vs.squeeze) rows.push(`<div class="intel-row"><span class="intel-label">SQUEEZE</span><span class="intel-val blue">ACTIVE ${(vs.intensity*100).toFixed(0)}%</span></div>`);
+  const bos = m.bos;
+  if (bos && bos.detected) rows.push(`<div class="intel-row"><span class="intel-label">BOS</span><span class="intel-val ${bos.direction==='bullish'?'green':'red'}">${bos.direction?.toUpperCase()} $${fmt(bos.level)}</span></div>`);
+
+  el.innerHTML = rows.join('');
+}
+
+function renderSignalPanel() {
+  const sig = state.signal || {};
+  const action = sig.signal || 'WAIT';
+  const conf   = sig.confidence || 0;
+  const thresh = sig.threshold_required || sig.adaptive_threshold || state.intelligence?.threshold || 0.65;
+
+  // Badge
+  const badge = $('sig-badge');
+  if (badge) {
+    badge.textContent = action;
+    badge.className = `signal-action-badge ${action}`;
+  }
+
+  // Regime label
+  const rl = $('sig-regime-label');
+  if (rl) {
+    if (action === 'WAIT') {
+      const miss = sig.missing || sig.reason || 'analyzing...';
+      rl.textContent = miss;
+      rl.style.color = 'var(--muted)';
+    } else {
+      rl.textContent = `REGIME: ${(sig.regime||'--').toUpperCase()}  ·  THRESHOLD: ${thresh.toFixed(2)}`;
+      rl.style.color = 'var(--blue)';
+    }
+  }
+
+  // Confidence bar
+  const confPct = Math.round(clamp(conf,0,1)*100);
+  const threshPct = Math.round(clamp(thresh,0,1)*100);
+  const confColor = action==='LONG'?'var(--green)':action==='SHORT'?'var(--red)':conf>thresh?'var(--green)':'var(--yellow)';
+  if ($('sig-conf-val')) $('sig-conf-val').textContent = confPct+'%';
+  if ($('sig-conf-bar')) { $('sig-conf-bar').style.width=confPct+'%'; $('sig-conf-bar').style.background=confColor; }
+  if ($('sig-thresh-val')) $('sig-thresh-val').textContent = threshPct+'%';
+  if ($('sig-thresh-bar')) $('sig-thresh-bar').style.width=threshPct+'%';
+
+  // Levels
+  if ($('sig-entry')) {
+    const ez = sig.entry_zone||[];
+    $('sig-entry').textContent = ez.length===2 ? `$${fmt(ez[0])} – $${fmt(ez[1])}` : '--';
+  }
+  if ($('sig-sl'))  $('sig-sl').textContent  = sig.stop_loss   ? `$${fmt(sig.stop_loss)}` : '--';
+  if ($('sig-tp1')) $('sig-tp1').textContent = sig.take_profit ? `$${fmt(sig.take_profit[0])}` : '--';
+  if ($('sig-tp2')) $('sig-tp2').textContent = sig.take_profit ? `$${fmt(sig.take_profit[1])}` : '--';
+  if ($('sig-rr'))  $('sig-rr').textContent  = sig.risk_reward || '--';
+  if ($('sig-size')) $('sig-size').textContent = sig.position_size_btc ? sig.position_size_btc.toFixed(4)+' BTC' : '--';
+  if ($('sig-risk')) $('sig-risk').textContent = sig.risk_usd ? `$${fmtI(sig.risk_usd)}` : '--';
+
+  // Quality
+  const q = sig.quality || state.intelligence?.trade_quality || {};
+  const grade = q.grade || 'C';
+  const qBadge = $('sig-quality-badge');
+  if (qBadge) {
+    qBadge.textContent = grade;
+    qBadge.className = `quality-badge ${grade.replace('+','plus')}`;
+  }
+
+  // Quality dimensions
+  const dimEl = $('quality-dimensions');
+  if (dimEl && q.breakdown) {
+    const dims = [
+      ['CONFLUENCE', q.breakdown.confluence],
+      ['STRUCTURE',  q.breakdown.structure_clarity],
+      ['VOLATILITY', q.breakdown.volatility_suitability],
+      ['ENTRY PREC', q.breakdown.entry_precision],
+      ['R:R',        q.breakdown.rr_quality],
+      ['REGIME FIT', q.breakdown.regime_match],
+    ];
+    dimEl.innerHTML = dims.map(([lbl,v]) => {
+      const pct = Math.round(clamp(v||0,0,1)*100);
+      const c = pct>=70?'var(--green)':pct>=45?'var(--yellow)':'var(--red)';
+      return `<div class="quality-dimension">
+        <span class="dim-label">${lbl}</span>
+        <div class="dim-bar"><div class="dim-fill" style="width:${pct}%;background:${c}"></div></div>
+        <span class="dim-val" style="color:${c}">${pct}%</span>
+      </div>`;
+    }).join('');
+  }
+
+  // Reasoning
+  const reasonEl = $('sig-reasoning');
+  if (reasonEl) {
+    const reasons   = sig.reasoning  || sig.reasons_present || [];
+    const rejections = sig.rejections || [];
+    reasonEl.innerHTML = [
+      ...reasons.map(r   => `<div class="reason-item">${r}</div>`),
+      ...rejections.map(r => `<div class="reason-item rejection">${r}</div>`),
+    ].join('') || '<div class="no-data">No signal data</div>';
+  }
+}
+
+function renderOrderBook() {
+  const el = $('order-book-panel'); if (!el) return;
+  const {bids, asks} = state.order_book || {bids:[], asks:[]};
+  if (!bids.length && !asks.length) { el.innerHTML='<div class="no-data">Waiting for order book...</div>'; return; }
+
+  const topAsks = [...asks].slice(0,10).reverse();
+  const topBids = bids.slice(0,10);
+
+  const maxVol = Math.max(
+    ...topAsks.map(a=>a[1]||0),
+    ...topBids.map(b=>b[1]||0),
+    0.001
+  );
+
+  const spread = (asks[0]?.[0]||0) - (bids[0]?.[0]||0);
+  const spreadPct = bids[0]?.[0] > 0 ? (spread/bids[0][0]*100).toFixed(3) : '--';
+  const spreadEl = $('ob-spread-header');
+  if (spreadEl) spreadEl.textContent = `SPREAD $${fmt(spread)} (${spreadPct}%)`;
+
+  let askRows = '<div class="ob-side-label ask">ASKS</div>';
+  topAsks.forEach(([p,q]) => {
+    const pct = Math.round((q/maxVol)*100);
+    askRows += `<div class="ob-row">
+      <span class="ob-price ask">${fmt(p)}</span>
+      <span class="ob-qty">${(+q).toFixed(3)}</span>
+      <span class="ob-total">${fmtI(p*q)}</span>
+      <div class="ob-depth-bar ask" style="width:${pct}%"></div>
+    </div>`;
+  });
+
+  const midPrice = ((asks[0]?.[0]||0)+(bids[0]?.[0]||0))/2;
+  const spreadRow = `<div class="ob-spread">$${fmt(midPrice)} · spread ${spreadPct}%</div>`;
+
+  let bidRows = '<div class="ob-side-label bid">BIDS</div>';
+  topBids.forEach(([p,q]) => {
+    const pct = Math.round((q/maxVol)*100);
+    bidRows += `<div class="ob-row">
+      <span class="ob-price bid">${fmt(p)}</span>
+      <span class="ob-qty">${(+q).toFixed(3)}</span>
+      <span class="ob-total">${fmtI(p*q)}</span>
+      <div class="ob-depth-bar bid" style="width:${pct}%"></div>
+    </div>`;
+  });
+
+  el.innerHTML = askRows + spreadRow + bidRows;
+}
+
+function renderWhalePanel() {
+  const el = $('whale-panel'); if (!el) return;
+  const m = state.market || {};
+  const rows = [];
+
+  // Volume spike
+  const vs = m.volume_spike || {};
+  rows.push(`<div class="whale-stat"><span class="whale-label">VOLUME SPIKE</span><span class="whale-val" style="color:${vs.spike?'var(--green)':'var(--muted)'}">${vs.spike?'YES ⚡':'NO'} <span style="font-size:9px;color:var(--muted)">${vs.ratio?vs.ratio.toFixed(2)+'x':''}</span></span></div>`);
+
+  // CVD delta
+  const delta = m.delta || {};
+  const deltaPct = delta.delta_pct || 0;
+  const buyPct = Math.max(0, Math.min(100, 50 + deltaPct/2));
+  const sellPct = 100 - buyPct;
+  rows.push(`<div class="cvd-bar-wrap">
+    <div class="cvd-label">
+      <span>CVD DELTA · <span style="color:${delta.delta_bias==='bullish'?'var(--green)':delta.delta_bias==='bearish'?'var(--red)':'var(--muted)'}">${(delta.delta_bias||'neutral').toUpperCase()}</span></span>
+      <span style="color:var(--muted)">${deltaPct>0?'+':''}${(deltaPct||0).toFixed(1)}%</span>
+    </div>
+    <div class="cvd-track">
+      <div class="cvd-fill-buy" style="width:${buyPct}%"></div>
+    </div>
+  </div>`);
+
+  // CVD divergence
+  if (delta.divergence && delta.divergence !== 'none') {
+    const col = delta.divergence.includes('bullish') ? 'var(--green)' : 'var(--red)';
+    rows.push(`<div class="whale-stat"><span class="whale-label">CVD DIV</span><span class="whale-val" style="color:${col}">${delta.divergence.replace(/_/g,' ').toUpperCase()}</span></div>`);
+  }
+
+  // Absorption
+  const abs = m.absorption || {};
+  rows.push(`<div class="whale-stat"><span class="whale-label">ABSORPTION</span><span class="whale-val" style="color:${abs.detected?'var(--purple)':'var(--muted)'}">${abs.detected?abs.type?.replace(/_/g,' ').toUpperCase():'NONE'} ${abs.level?'$'+fmt(abs.level):''}</span></div>`);
+
+  // Spoofing
+  const sp = m.spoofing || {};
+  rows.push(`<div class="whale-stat"><span class="whale-label">SPOOFING</span><span class="whale-val" style="color:${sp.detected?'var(--orange)':'var(--muted)'}">${sp.detected?sp.spoof_type?.replace(/_/g,' ').toUpperCase():'NONE'}</span></div>`);
+
+  // OB imbalance
+  const ob = m.ob_imbalance || {};
+  rows.push(`<div class="whale-stat"><span class="whale-label">OB IMBALANCE</span><span class="whale-val" style="color:${ob.bias==='bullish'?'var(--green)':ob.bias==='bearish'?'var(--red)':'var(--muted)'}">${ob.imbalance!=null?((ob.imbalance*100).toFixed(1)+'%'):'--'} ${(ob.bias||'neutral').toUpperCase()}</span></div>`);
+
+  // Whale activity
+  const wh = m.whale || {};
+  rows.push(`<div class="whale-stat"><span class="whale-label">WHALE</span><span class="whale-val" style="color:${wh.behavior==='accumulation'?'var(--green)':wh.behavior==='distribution'?'var(--red)':'var(--muted)'}">${(wh.behavior||'none').toUpperCase()} ${wh.count?'('+wh.count+')':''}</span></div>`);
+  if (wh.whale_activity) {
+    rows.push(`<div class="cvd-bar-wrap">
+      <div class="cvd-label"><span>WHALE BUY/SELL SPLIT</span><span>$${fmtI(wh.total_usd)}</span></div>
+      <div class="cvd-track">
+        <div class="cvd-fill-buy" style="width:${wh.buy_pct||0}%"></div>
+      </div>
+    </div>`);
+  }
+
+  // Liquidity zones
+  const lzs = m.liquidity_zones || [];
+  if (lzs.length) {
+    rows.push(`<div class="panel-header" style="padding:5px 10px;font-size:8px;letter-spacing:0.1em;color:var(--muted);">HIGH VOLUME NODES</div>`);
+    lzs.forEach(z => {
+      rows.push(`<div class="liq-zone"><span class="liq-level">$${fmt(z.level)}</span><span class="liq-vol">${z.low?'$'+fmt(z.low)+' – $'+fmt(z.high):''}</span></div>`);
+    });
+  }
+
+  el.innerHTML = rows.join('');
+}
+
+function renderSentiment() {
+  const el = $('sentiment-panel'); if (!el) return;
+  const m = state.market || {};
+  const fg = m.fear_greed || {};
+  const val = fg.value || 50;
+  const leftPct = Math.round(clamp(val,0,100));
+  const cls_ = m.fear_greed?.classification || fg.classification || 'Neutral';
+  const sentColor = m.sentiment==='bullish'?'var(--green)':m.sentiment==='bearish'?'var(--red)':'var(--muted)';
+  const fgColor = val>=70?'var(--red)':val>=55?'var(--orange)':val>=45?'var(--muted)':val>=25?'var(--yellow)':'var(--green)';
+
+  let html = `<div class="fg-meter-wrap">
+    <div class="fg-label"><span>FEAR & GREED INDEX</span><span style="color:${fgColor}">${cls_.toUpperCase()}</span></div>
+    <div class="fg-track"><div class="fg-needle" style="left:${leftPct}%"></div></div>
+    <div class="fg-value-label" style="color:${fgColor}">${val}</div>
+  </div>
+  <div class="whale-stat"><span class="whale-label">NEWS SENTIMENT</span><span class="whale-val" style="color:${sentColor}">${(m.sentiment||'neutral').toUpperCase()}</span></div>
+  <div class="whale-stat"><span class="whale-label">HIGH IMPACT</span><span class="whale-val" style="color:${m.high_impact?'var(--orange)':'var(--muted)'}">${m.high_impact?'⚠ YES':'NO'}</span></div>`;
+
+  const headlines = m.headlines || [];
+  if (headlines.length) {
+    html += `<div class="panel-header" style="padding:5px 10px;font-size:8px;letter-spacing:0.1em;color:var(--muted);">TOP HEADLINES</div>`;
+    headlines.slice(0,4).forEach(h => {
+      const sc = h.sentiment||'neutral';
+      html += `<div class="headline-item">
+        <span class="hl-sentiment ${sc}">${sc.toUpperCase()}</span>
+        ${h.title}
+      </div>`;
+    });
+  }
+  el.innerHTML = html;
+}
+
+function renderSignalHistory() {
+  const el = $('signal-history'); if (!el) return;
+  if (!signalHistory.length) {
+    el.innerHTML = '<div class="empty-history">No signals fired yet — waiting for confluence...</div>';
+    return;
+  }
+  el.innerHTML = signalHistory.slice().reverse().map(s => {
+    const dir = s.signal || s.action;
+    const t = s.ts ? timeAgo(s.ts) : '--';
+    const grade = s.quality?.grade || '--';
+    return `<div class="history-card ${dir}">
+      <div class="hcard-header">
+        <span class="hcard-dir ${dir}">${dir}</span>
+        <span class="hcard-time">${t}</span>
+      </div>
+      <div class="hcard-conf">Conf ${((s.confidence||0)*100).toFixed(0)}%  ·  Grade ${grade}</div>
+      <div class="hcard-price">Entry $${s.entry_zone?fmt((s.entry_zone[0]+s.entry_zone[1])/2):'--'}</div>
+      <div class="hcard-price" style="color:var(--red)">SL $${fmt(s.stop_loss)}</div>
+      <div class="hcard-rr">${s.risk_reward||'--'}</div>
+    </div>`;
+  }).join('');
+}
+
+// ── WebSocket ─────────────────────────────────────────────────────────────────
+let ws, wsRetryDelay = 1000;
+
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws/stream`);
+
+  ws.onopen = () => {
+    wsRetryDelay = 1000;
+    const el = $('ws-status');
+    if (el) { el.className = 'ws-dot live'; el.innerHTML = '<div class="dot"></div><span>LIVE</span>'; }
+  };
+
+  ws.onmessage = evt => {
+    const data = JSON.parse(evt.data);
+    state.prevPrice = state.price;
+    state.price = data.price || state.price;
+    state.ts    = data.ts;
+    state.signal = data.signal || {};
+    state.agents = data.agents || {};
+    state.intelligence = data.intelligence || {};
+    state.market = data.market || {};
+    state.order_book = data.order_book || {bids:[],asks:[]};
+
+    // Check for new signal
+    const sigTs = state.signal?.ts;
+    const sigAction = state.signal?.signal;
+    if (sigTs && sigTs !== prevSignalTs && (sigAction==='LONG'||sigAction==='SHORT')) {
+      prevSignalTs = sigTs;
+      signalHistory.push({...state.signal});
+      if (signalHistory.length > 50) signalHistory.shift();
+    }
+
+    render();
+  };
+
+  ws.onclose = () => {
+    const el = $('ws-status');
+    if (el) { el.className = 'ws-dot'; el.innerHTML = '<div class="dot"></div><span>RECONNECTING</span>'; }
+    setTimeout(connectWS, wsRetryDelay);
+    wsRetryDelay = Math.min(wsRetryDelay * 2, 30000);
+  };
+
+  ws.onerror = () => ws.close();
+}
+
+// ── Chart refresh (every 30s) ─────────────────────────────────────────────────
+let lastChartRefresh = 0;
+function maybeRefreshChart() {
+  const now = Date.now();
+  if (now - lastChartRefresh > 30_000) {
+    lastChartRefresh = now;
+    loadCandles().then(renderChart);
+  } else if (chartInitialized && state.signal) {
+    // Re-draw overlays with current signal data (fast path)
+    const {shapes, annotations} = buildChartTraces();
+    Plotly.relayout('main-chart', {shapes, annotations});
+  }
+}
+
+// ── Master render ─────────────────────────────────────────────────────────────
+let rendering = false;
+function render() {
+  if (rendering) return;
+  rendering = true;
+  requestAnimationFrame(() => {
+    try {
+      renderHeader();
+      renderAgents();
+      renderIntelligence();
+      renderSignalPanel();
+      renderOrderBook();
+      renderWhalePanel();
+      renderSentiment();
+      renderSignalHistory();
+      maybeRefreshChart();
+    } catch(e) { console.error('render error', e); }
+    rendering = false;
+  });
+}
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+async function boot() {
+  // Load historical signal history
+  try {
+    const res = await fetch('/signal/history');
+    const json = await res.json();
+    signalHistory = (json.signals || []).filter(s => s.signal==='LONG'||s.signal==='SHORT');
+  } catch(e) {}
+
+  // Initial candle load + render
+  await loadCandles();
+  try { renderChart(); } catch(e) { console.error('chart init error', e); }
+  lastChartRefresh = Date.now();
+
+  // Connect WebSocket — always runs even if chart fails
+  connectWS();
+}
+
+document.addEventListener('DOMContentLoaded', boot);
+</script>
+</body>
+</html>

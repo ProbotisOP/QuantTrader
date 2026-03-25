@@ -1,0 +1,1236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BTC/USDT — AI Chart</title>
+<script src="/static/lw-charts.js"></script>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#0d1117;--surface:#161b22;--surface2:#1c2128;--surface3:#21262d;
+  --border:#21262d;--border2:#30363d;--text:#e6edf3;--muted:#7d8590;
+  --faint:#3d444d;--green:#3fb950;--green-dim:#1a4a26;
+  --red:#f85149;--red-dim:#4a1a1a;--yellow:#d29922;--yellow-dim:#3d2e00;
+  --blue:#58a6ff;--blue-dim:#0c2d6b;--purple:#bc8cff;--orange:#f0883e;
+  --font:'SF Mono','Fira Code','Cascadia Code',Consolas,monospace;
+}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:var(--font);font-size:12px}
+
+/* ── Layout ── */
+.app{display:grid;grid-template-rows:44px 1fr;height:100vh}
+.main{display:grid;grid-template-columns:1fr 300px;overflow:hidden}
+.chart-area{display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
+.side-panel{display:flex;flex-direction:column;background:var(--surface);border-left:1px solid var(--border);overflow:hidden}
+
+/* ── Toolbar ── */
+.toolbar{
+  display:flex;align-items:center;gap:8px;padding:0 12px;
+  background:var(--surface);border-bottom:1px solid var(--border);
+  height:44px;flex-shrink:0;
+}
+.tb-logo{font-size:13px;font-weight:700;color:var(--text);letter-spacing:.04em;margin-right:4px}
+.tb-logo span{color:var(--muted)}
+.tb-price{font-size:18px;font-weight:700;color:var(--text);min-width:110px}
+.tb-change{font-size:11px;min-width:70px}
+.tb-change.pos{color:var(--green)}
+.tb-change.neg{color:var(--red)}
+.tb-divider{width:1px;height:22px;background:var(--border2);margin:0 4px}
+.tf-btn{
+  padding:3px 10px;border-radius:4px;border:1px solid var(--border2);
+  background:transparent;color:var(--muted);cursor:pointer;font:inherit;font-size:11px;
+  transition:all .15s;
+}
+.tf-btn:hover{background:var(--surface2);color:var(--text)}
+.tf-btn.active{background:var(--blue-dim);color:var(--blue);border-color:var(--blue)}
+.tb-spacer{flex:1}
+.tb-btn{
+  padding:4px 10px;border-radius:4px;border:1px solid var(--border2);
+  background:transparent;color:var(--muted);cursor:pointer;font:inherit;font-size:11px;
+  display:flex;align-items:center;gap:5px;transition:all .15s;
+}
+.tb-btn:hover{background:var(--surface2);color:var(--text)}
+.tb-btn.active{background:var(--green-dim);color:var(--green);border-color:var(--green)}
+.tb-btn.pine-active{background:var(--yellow-dim);color:var(--yellow);border-color:var(--yellow)}
+.ws-dot{display:flex;align-items:center;gap:5px;font-size:10px;color:var(--muted)}
+.ws-dot .dot{width:7px;height:7px;border-radius:50%;background:var(--faint)}
+.ws-dot.live .dot{background:var(--green);box-shadow:0 0 6px var(--green);animation:pulse 2s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
+
+/* ── Chart panes ── */
+.chart-wrap{flex:1;position:relative;overflow:hidden}
+#main-chart{width:100%;height:100%}
+.chart-legend{
+  position:absolute;top:8px;left:10px;z-index:10;
+  display:flex;flex-direction:column;gap:2px;pointer-events:none;
+}
+.legend-row{display:flex;align-items:center;gap:6px;font-size:10px}
+.legend-dot{width:8px;height:2px;border-radius:1px}
+.legend-val{color:var(--text)}
+.legend-lbl{color:var(--muted)}
+
+/* ── Subcharts ── */
+.subchart-row{
+  display:grid;grid-template-columns:1fr 1fr;
+  gap:1px;background:var(--border);flex-shrink:0;height:120px;
+}
+.subchart{background:var(--bg);position:relative;overflow:hidden}
+.subchart-label{
+  position:absolute;top:4px;left:8px;font-size:9px;
+  color:var(--muted);z-index:5;pointer-events:none;
+}
+#vol-chart,#rsi-chart,#macd-chart{width:100%;height:100%}
+
+/* ── Side panel tabs ── */
+.side-tabs{display:flex;border-bottom:1px solid var(--border);flex-shrink:0}
+.side-tab{
+  flex:1;padding:8px;text-align:center;font-size:10px;color:var(--muted);
+  cursor:pointer;border-bottom:2px solid transparent;transition:all .15s;
+}
+.side-tab.active{color:var(--blue);border-bottom-color:var(--blue)}
+.side-tab:hover{color:var(--text)}
+.side-content{flex:1;overflow-y:auto;overflow-x:hidden}
+.side-content::-webkit-scrollbar{width:4px}
+.side-content::-webkit-scrollbar-track{background:transparent}
+.side-content::-webkit-scrollbar-thumb{background:var(--border2);border-radius:2px}
+
+/* ── AI Signal panel ── */
+.signal-box{padding:10px 12px;border-bottom:1px solid var(--border)}
+.signal-header{font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px}
+.signal-badge{
+  display:inline-block;padding:3px 10px;border-radius:3px;font-size:13px;font-weight:700;
+  letter-spacing:.08em;margin-bottom:8px;
+}
+.signal-badge.LONG{background:var(--green-dim);color:var(--green)}
+.signal-badge.SHORT{background:var(--red-dim);color:var(--red)}
+.signal-badge.WAIT{background:var(--surface3);color:var(--muted)}
+.sig-row{display:flex;justify-content:space-between;padding:2px 0;font-size:10px}
+.sig-lbl{color:var(--muted)}
+.sig-val{color:var(--text);font-weight:600}
+.sig-val.green{color:var(--green)}
+.sig-val.red{color:var(--red)}
+.sig-val.blue{color:var(--blue)}
+.sig-val.yellow{color:var(--yellow)}
+.conf-bar-wrap{height:3px;background:var(--surface3);border-radius:2px;margin:4px 0 8px}
+.conf-bar{height:100%;border-radius:2px;transition:width .4s}
+.reasoning-list{margin-top:6px}
+.reason-item{font-size:9px;color:var(--muted);padding:1px 0;padding-left:10px;position:relative}
+.reason-item::before{content:"+";position:absolute;left:0;color:var(--green)}
+.rejection-item{font-size:9px;color:var(--red);padding:1px 0;padding-left:10px;position:relative;opacity:.7}
+.rejection-item::before{content:"−";position:absolute;left:0}
+.context-box{margin-top:6px;padding:6px 0;border-top:1px solid var(--border)}
+.ctx-row{display:flex;gap:4px;align-items:center;padding:1px 0}
+.ctx-badge{font-size:8px;padding:1px 5px;border-radius:2px;font-weight:600}
+.ctx-badge.bullish{background:var(--green-dim);color:var(--green)}
+.ctx-badge.bearish{background:var(--red-dim);color:var(--red)}
+.ctx-badge.neutral{background:var(--surface3);color:var(--muted)}
+
+/* ── Indicator toggles ── */
+.ind-section{padding:10px 12px;border-bottom:1px solid var(--border)}
+.ind-title{font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px}
+.ind-row{display:flex;align-items:center;justify-content:space-between;padding:3px 0}
+.ind-name{font-size:10px;color:var(--text)}
+.ind-color{width:20px;height:2px;border-radius:1px;display:inline-block;margin-right:6px;vertical-align:middle}
+.toggle{
+  width:32px;height:16px;border-radius:8px;background:var(--surface3);
+  cursor:pointer;position:relative;transition:background .2s;border:1px solid var(--border2);
+}
+.toggle.on{background:var(--blue)}
+.toggle::after{
+  content:'';position:absolute;top:2px;left:2px;
+  width:10px;height:10px;border-radius:50%;background:var(--muted);transition:all .2s;
+}
+.toggle.on::after{left:18px;background:white}
+
+/* ── Pine Script panel ── */
+.pine-section{padding:10px 12px;display:flex;flex-direction:column;gap:8px;flex:1}
+.pine-title{font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.pine-editor{
+  flex:1;min-height:180px;resize:none;
+  background:var(--surface2);border:1px solid var(--border2);border-radius:4px;
+  color:var(--text);font-family:var(--font);font-size:10px;
+  padding:8px;line-height:1.5;outline:none;
+  transition:border-color .15s;
+}
+.pine-editor:focus{border-color:var(--yellow)}
+.pine-run{
+  padding:6px 0;background:var(--yellow-dim);color:var(--yellow);border:1px solid var(--yellow);
+  border-radius:4px;cursor:pointer;font:inherit;font-size:11px;font-weight:600;
+  transition:all .15s;
+}
+.pine-run:hover{background:var(--yellow);color:#000}
+.pine-status{font-size:9px;min-height:14px}
+.pine-status.ok{color:var(--green)}
+.pine-status.err{color:var(--red)}
+.pine-templates{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px}
+.pine-tpl{
+  font-size:9px;padding:2px 7px;border-radius:3px;border:1px solid var(--border2);
+  color:var(--muted);cursor:pointer;background:var(--surface2);
+}
+.pine-tpl:hover{color:var(--text);border-color:var(--text)}
+.pine-signals-list{margin-top:4px}
+.pine-sig{
+  display:flex;justify-content:space-between;font-size:9px;padding:2px 0;
+  border-bottom:1px solid var(--border);
+}
+.pine-sig-action{font-weight:700}
+.pine-sig-action.LONG{color:var(--green)}
+.pine-sig-action.SHORT{color:var(--red)}
+
+/* ── Chart overlay info ── */
+.chart-info-bar{
+  display:flex;gap:12px;padding:3px 10px;font-size:9px;color:var(--muted);
+  background:var(--surface);border-top:1px solid var(--border);flex-shrink:0;
+}
+.chart-info-val{color:var(--text)}
+
+/* ── Structure panel ── */
+.struct-section{padding:10px 12px;border-bottom:1px solid var(--border)}
+.struct-title{font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px}
+.struct-trend{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.struct-trend-badge{font-size:11px;font-weight:700;padding:3px 10px;border-radius:3px}
+.struct-trend-badge.bullish{background:var(--green-dim);color:var(--green)}
+.struct-trend-badge.bearish{background:var(--red-dim);color:var(--red)}
+.struct-trend-badge.ranging{background:var(--surface3);color:var(--muted)}
+.struct-seq{display:flex;flex-wrap:wrap;gap:3px;margin-bottom:6px}
+.seq-lbl{font-size:8px;font-weight:700;padding:1px 5px;border-radius:2px}
+.seq-lbl.HH,.seq-lbl.HL{background:var(--green-dim);color:var(--green)}
+.seq-lbl.LH,.seq-lbl.LL{background:var(--red-dim);color:var(--red)}
+.pattern-row{padding:4px 0;border-bottom:1px solid var(--border);font-size:9px}
+.pattern-type{font-size:8px;font-weight:700;padding:1px 5px;border-radius:2px;margin-right:5px;text-transform:uppercase}
+.pattern-type.range{background:#0c2d6b;color:#58a6ff}
+.pattern-type.compression{background:#3d2e00;color:#d29922}
+.pattern-type.breakout{background:var(--green-dim);color:var(--green)}
+.pattern-type.fake_breakout{background:var(--red-dim);color:var(--red)}
+.pattern-type.channel{background:#1a0f2e;color:#bc8cff}
+.pattern-label{color:var(--text)}
+.pattern-strength{color:var(--muted);margin-left:4px}
+.sr-zone-row{display:flex;justify-content:space-between;font-size:9px;padding:2px 0}
+.sr-zone-price{color:var(--text);font-weight:600}
+.sr-zone-kind.resistance{color:var(--red)}
+.sr-zone-kind.support{color:var(--green)}
+.sr-zone-meta{color:var(--muted)}
+.chart-bias-row{display:flex;align-items:center;gap:6px;padding:4px 0;font-size:9px}
+.chart-bias-lbl{color:var(--muted)}
+.chart-bias-val{font-weight:600}
+</style>
+</head>
+<body>
+<div class="app">
+
+<!-- ── TOOLBAR ──────────────────────────────────────────────────────────── -->
+<div class="toolbar">
+  <div class="tb-logo">◈ BTC<span>/USDT</span></div>
+  <div class="tb-price" id="tb-price">$--</div>
+  <div class="tb-change" id="tb-change">--</div>
+  <div class="tb-divider"></div>
+  <button class="tf-btn" onclick="setTF('5m')"  id="tf-5m">5m</button>
+  <button class="tf-btn active" onclick="setTF('15m')" id="tf-15m">15m</button>
+  <button class="tf-btn" onclick="setTF('4h')"  id="tf-4h">4H</button>
+  <div class="tb-divider"></div>
+  <button class="tb-btn active" id="btn-ai"   onclick="toggleAI()">◈ AI Signals</button>
+  <button class="tb-btn" id="btn-pine" onclick="switchTab('pine')">⌘ Pine Script</button>
+  <div class="tb-spacer"></div>
+  <div style="font-size:9px;color:var(--muted);margin-right:8px" id="tb-regime">--</div>
+  <div class="ws-dot" id="ws-status"><div class="dot"></div><span>CONNECTING</span></div>
+</div>
+
+<!-- ── MAIN ── -->
+<div class="main">
+
+  <!-- ── CHART AREA ── -->
+  <div class="chart-area">
+    <div class="chart-wrap">
+      <div id="main-chart"></div>
+      <div class="chart-legend" id="legend"></div>
+    </div>
+    <div class="subchart-row">
+      <div class="subchart">
+        <div class="subchart-label">VOLUME</div>
+        <div id="vol-chart"></div>
+      </div>
+      <div class="subchart">
+        <div class="subchart-label">RSI (14)</div>
+        <div id="rsi-chart"></div>
+      </div>
+    </div>
+    <div class="chart-info-bar">
+      <span>O <span class="chart-info-val" id="ci-o">--</span></span>
+      <span>H <span class="chart-info-val" id="ci-h">--</span></span>
+      <span>L <span class="chart-info-val" id="ci-l">--</span></span>
+      <span>C <span class="chart-info-val" id="ci-c">--</span></span>
+      <span>Vol <span class="chart-info-val" id="ci-v">--</span></span>
+      <span style="margin-left:auto">EMA20 <span class="chart-info-val" id="ci-ema20">--</span></span>
+      <span>EMA50 <span class="chart-info-val" id="ci-ema50">--</span></span>
+      <span>VWAP <span class="chart-info-val" id="ci-vwap">--</span></span>
+      <span>RSI <span class="chart-info-val" id="ci-rsi">--</span></span>
+    </div>
+  </div>
+
+  <!-- ── SIDE PANEL ── -->
+  <div class="side-panel">
+    <div class="side-tabs">
+      <div class="side-tab active" id="tab-signal"   onclick="switchTab('signal')">AI Signal</div>
+      <div class="side-tab" id="tab-struct" onclick="switchTab('struct')">Structure</div>
+      <div class="side-tab" id="tab-ind"    onclick="switchTab('ind')">Indicators</div>
+      <div class="side-tab" id="tab-pine"   onclick="switchTab('pine')">Pine Script</div>
+    </div>
+
+    <!-- Signal Tab -->
+    <div class="side-content" id="content-signal">
+      <div class="signal-box" id="signal-box">
+        <div class="signal-header">AI SIGNAL</div>
+        <div class="signal-badge WAIT" id="sig-badge">WAIT</div>
+        <div class="conf-bar-wrap"><div class="conf-bar" id="conf-bar" style="width:0%;background:var(--muted)"></div></div>
+        <div class="sig-row"><span class="sig-lbl">Confidence</span><span class="sig-val" id="sig-conf">--</span></div>
+        <div class="sig-row"><span class="sig-lbl">Threshold</span><span class="sig-val blue" id="sig-thresh">--</span></div>
+        <div class="sig-row"><span class="sig-lbl">Regime</span><span class="sig-val" id="sig-regime">--</span></div>
+        <div class="sig-row"><span class="sig-lbl">Dir Bias</span><span class="sig-val" id="sig-bias">--</span></div>
+      </div>
+      <div class="signal-box" id="levels-box" style="display:none">
+        <div class="signal-header">LEVELS</div>
+        <div class="sig-row"><span class="sig-lbl">Entry</span><span class="sig-val yellow" id="sig-entry">--</span></div>
+        <div class="sig-row"><span class="sig-lbl">Stop Loss</span><span class="sig-val red" id="sig-sl">--</span></div>
+        <div class="sig-row"><span class="sig-lbl">TP1</span><span class="sig-val green" id="sig-tp1">--</span></div>
+        <div class="sig-row"><span class="sig-lbl">TP2</span><span class="sig-val green" id="sig-tp2">--</span></div>
+        <div class="sig-row"><span class="sig-lbl">R:R</span><span class="sig-val" id="sig-rr">--</span></div>
+      </div>
+      <div class="signal-box">
+        <div class="signal-header">CONTEXT</div>
+        <div id="context-box"></div>
+      </div>
+      <div class="signal-box">
+        <div class="signal-header">REASONING</div>
+        <div class="reasoning-list" id="reasoning-list"></div>
+      </div>
+    </div>
+
+    <!-- Structure Tab -->
+    <div class="side-content" id="content-struct" style="display:none">
+      <div class="struct-section">
+        <div class="struct-title">Chart Structure</div>
+        <div class="struct-trend">
+          <span class="struct-trend-badge ranging" id="struct-trend-badge">--</span>
+          <span style="font-size:9px;color:var(--muted)">chart trend</span>
+        </div>
+        <div class="chart-bias-row">
+          <span class="chart-bias-lbl">Chart Bias</span>
+          <span class="chart-bias-val" id="chart-bias-val" style="color:var(--muted)">--</span>
+          <span class="chart-bias-lbl" style="margin-left:8px">Score Δ</span>
+          <span class="chart-bias-val" id="chart-delta-val" style="color:var(--muted)">--</span>
+        </div>
+        <div class="struct-title" style="margin-top:6px">Swing Sequence</div>
+        <div class="struct-seq" id="struct-seq"></div>
+        <div class="struct-title" style="margin-top:6px">Last Pivots</div>
+        <div class="sig-row"><span class="sig-lbl">Last HH</span><span class="sig-val green" id="struct-hh">--</span></div>
+        <div class="sig-row"><span class="sig-lbl">Last HL</span><span class="sig-val green" id="struct-hl">--</span></div>
+        <div class="sig-row"><span class="sig-lbl">Last LH</span><span class="sig-val red"   id="struct-lh">--</span></div>
+        <div class="sig-row"><span class="sig-lbl">Last LL</span><span class="sig-val red"   id="struct-ll">--</span></div>
+      </div>
+      <div class="struct-section">
+        <div class="struct-title">Detected Patterns</div>
+        <div id="pattern-list"><div style="font-size:9px;color:var(--muted)">Loading...</div></div>
+      </div>
+      <div class="struct-section">
+        <div class="struct-title">S/R Zones</div>
+        <div id="sr-zone-list"></div>
+      </div>
+      <div class="struct-section">
+        <div class="struct-title">Chart Blocks</div>
+        <div id="chart-blocks-list"><div style="font-size:9px;color:var(--muted)">None</div></div>
+      </div>
+    </div>
+
+    <!-- Indicator Tab -->
+    <div class="side-content" id="content-ind" style="display:none">
+      <div class="ind-section">
+        <div class="ind-title">Moving Averages</div>
+        <div class="ind-row">
+          <span><span class="ind-color" style="background:#d29922"></span><span class="ind-name">EMA 20</span></span>
+          <div class="toggle on" id="tog-ema20" onclick="toggleInd('ema20')"></div>
+        </div>
+        <div class="ind-row">
+          <span><span class="ind-color" style="background:#f0883e"></span><span class="ind-name">EMA 50</span></span>
+          <div class="toggle on" id="tog-ema50" onclick="toggleInd('ema50')"></div>
+        </div>
+        <div class="ind-row">
+          <span><span class="ind-color" style="background:#e63946"></span><span class="ind-name">EMA 200</span></span>
+          <div class="toggle on" id="tog-ema200" onclick="toggleInd('ema200')"></div>
+        </div>
+        <div class="ind-row">
+          <span><span class="ind-color" style="background:#bc8cff;height:1px;border-top:1px dashed #bc8cff"></span><span class="ind-name">VWAP</span></span>
+          <div class="toggle on" id="tog-vwap" onclick="toggleInd('vwap')"></div>
+        </div>
+      </div>
+      <div class="ind-section">
+        <div class="ind-title">Overlays</div>
+        <div class="ind-row">
+          <span class="ind-name">Support / Resistance</span>
+          <div class="toggle on" id="tog-sr" onclick="toggleInd('sr')"></div>
+        </div>
+        <div class="ind-row">
+          <span class="ind-name">AI Signal Markers</span>
+          <div class="toggle on" id="tog-ai" onclick="toggleInd('ai')"></div>
+        </div>
+        <div class="ind-row">
+          <span class="ind-name">Entry / SL / TP</span>
+          <div class="toggle on" id="tog-levels" onclick="toggleInd('levels')"></div>
+        </div>
+        <div class="ind-row">
+          <span class="ind-name">Liquidity Zones</span>
+          <div class="toggle" id="tog-liq" onclick="toggleInd('liq')"></div>
+        </div>
+        <div class="ind-row">
+          <span class="ind-name">Structure Overlays</span>
+          <div class="toggle on" id="tog-struct" onclick="toggleInd('struct')"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pine Tab -->
+    <div class="side-content" id="content-pine" style="display:none">
+      <div class="pine-section">
+        <div class="pine-title">Pine Script v5</div>
+        <div class="pine-templates">
+          <span class="pine-tpl" onclick="loadTemplate('rsi')">RSI</span>
+          <span class="pine-tpl" onclick="loadTemplate('ema_cross')">EMA Cross</span>
+          <span class="pine-tpl" onclick="loadTemplate('macd')">MACD</span>
+          <span class="pine-tpl" onclick="loadTemplate('bb')">Bollinger</span>
+          <span class="pine-tpl" onclick="loadTemplate('vwap')">VWAP</span>
+        </div>
+        <textarea class="pine-editor" id="pine-editor" spellcheck="false" placeholder="// Paste Pine Script v5 here
+// Example:
+rsiLength = input(14, 'RSI Length')
+rsi = ta.rsi(close, rsiLength)
+longCond = ta.crossover(rsi, 30)
+shortCond = ta.crossunder(rsi, 70)
+if (longCond)
+    strategy.entry('Long', strategy.long)
+if (shortCond)
+    strategy.entry('Short', strategy.short)
+plot(rsi, 'RSI', color.purple)"></textarea>
+        <button class="pine-run" onclick="runPine()">▶ Run Pine Script</button>
+        <div class="pine-status" id="pine-status"></div>
+        <div class="pine-signals-list" id="pine-signals-list"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+</div><!-- .app -->
+
+<script>
+"use strict";
+
+// ── State ──────────────────────────────────────────────────────────────────
+const $ = id => document.getElementById(id);
+const fmt  = n => n == null ? '--' : (+n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const fmtP = n => n == null ? '--' : (+n).toFixed(1) + '%';
+let state = {price:0, prevPrice:0, signal:{}, market:{}, intelligence:{}, order_book:{bids:[],asks:[]}};
+let currentTF = '15m';
+let candles   = [];
+let aiSignals = [];
+let pineSignals = [];
+let showAI    = true;
+let chartReady = false;
+let inds = {ema20:true, ema50:true, ema200:true, vwap:true, sr:true, ai:true, levels:true, liq:false, struct:true};
+let chartAnalysis = null;       // last /api/chart-analysis response
+let _analysisSeries  = [];      // chart channel/trendline LineSeries
+let _analysisPLines  = [];      // price lines from analysis
+let _pivotMarkers    = [];      // pivot markers on candleSeries
+
+// ── Chart instances ────────────────────────────────────────────────────────
+let mainChart, volChart, rsiChart;
+let candleSeries, volSeries, rsiSeries;
+let ema20Series, ema50Series, ema200Series, vwapSeries;
+let pineSeries = [];
+let srLines    = [];
+let aiMarkers  = [];
+let pineMarkers = [];
+
+// ── TA (client-side) ───────────────────────────────────────────────────────
+function ema(arr, p) {
+  const k = 2/(p+1), out = [];
+  let v = arr[0];
+  for (let i = 0; i < arr.length; i++) {
+    v = i === 0 ? arr[0] : arr[i]*k + out[i-1]*(1-k);
+    out.push(v);
+  }
+  return out;
+}
+function rsiCalc(closes, p=14) {
+  const d = closes.slice(1).map((c,i) => c - closes[i]);
+  const g = d.map(v => v>0?v:0), l = d.map(v => v<0?-v:0);
+  let ag = g.slice(0,p).reduce((a,b)=>a+b)/p;
+  let al = l.slice(0,p).reduce((a,b)=>a+b)/p;
+  const out = new Array(p+1).fill(null);
+  out.push(100 - 100/(1+ag/(al||1e-9)));
+  for (let i = p; i < d.length; i++) {
+    ag = (ag*(p-1)+g[i])/p;
+    al = (al*(p-1)+l[i])/p;
+    out.push(100 - 100/(1+ag/(al||1e-9)));
+  }
+  return out;
+}
+function vwapCalc(candles) {
+  let cpv=0, cv=0;
+  return candles.map(c => { const tp=(c.h+c.l+c.c)/3; cpv+=tp*c.v; cv+=c.v; return cv>0?cpv/cv:null; });
+}
+
+// ── Chart init ─────────────────────────────────────────────────────────────
+function initCharts() {
+  const cw = $('main-chart');
+  const opts = {
+    layout:{background:{color:'#0d1117'},textColor:'#7d8590'},
+    grid:{vertLines:{color:'#1c2128'},horzLines:{color:'#1c2128'}},
+    crosshair:{mode:1},
+    rightPriceScale:{borderColor:'#21262d',scaleMargins:{top:.1,bottom:.1}},
+    timeScale:{borderColor:'#21262d',timeVisible:true,secondsVisible:false},
+    handleScroll:{mouseWheel:true,pressedMouseMove:true},
+    handleScale:{axisPressedMouseMove:true,mouseWheel:true,pinch:true},
+  };
+  mainChart = LightweightCharts.createChart(cw, {
+    ...opts,
+    width: cw.offsetWidth, height: cw.offsetHeight,
+  });
+  candleSeries = mainChart.addCandlestickSeries({
+    upColor:'#3fb950', downColor:'#f85149',
+    borderUpColor:'#3fb950', borderDownColor:'#f85149',
+    wickUpColor:'#3fb950', wickDownColor:'#f85149',
+  });
+  ema20Series  = mainChart.addLineSeries({color:'#d29922',lineWidth:1,priceLineVisible:false,lastValueVisible:false});
+  ema50Series  = mainChart.addLineSeries({color:'#f0883e',lineWidth:1.5,priceLineVisible:false,lastValueVisible:false});
+  ema200Series = mainChart.addLineSeries({color:'#e63946',lineWidth:2,priceLineVisible:false,lastValueVisible:false});
+  vwapSeries   = mainChart.addLineSeries({color:'#bc8cff',lineWidth:1,lineStyle:2,priceLineVisible:false,lastValueVisible:false});
+
+  // Volume subchart
+  const vc = $('vol-chart');
+  volChart = LightweightCharts.createChart(vc, {
+    ...opts, width:vc.offsetWidth, height:vc.offsetHeight,
+    rightPriceScale:{borderColor:'#21262d',scaleMargins:{top:.1,bottom:.0}},
+  });
+  volSeries = volChart.addHistogramSeries({priceFormat:{type:'volume'},priceScaleId:'',scaleMargins:{top:.1,bottom:0}});
+
+  // RSI subchart
+  const rc = $('rsi-chart');
+  rsiChart = LightweightCharts.createChart(rc, {
+    ...opts, width:rc.offsetWidth, height:rc.offsetHeight,
+    rightPriceScale:{borderColor:'#21262d',scaleMargins:{top:.05,bottom:.05}},
+  });
+  rsiSeries = rsiChart.addLineSeries({color:'#7e57c2',lineWidth:1,priceLineVisible:false,lastValueVisible:true});
+  // Overbought/oversold levels
+  rsiSeries.createPriceLine({price:70,color:'rgba(248,81,73,0.4)',lineWidth:1,lineStyle:2,axisLabelVisible:false});
+  rsiSeries.createPriceLine({price:30,color:'rgba(63,185,80,0.4)',lineWidth:1,lineStyle:2,axisLabelVisible:false});
+
+  // Sync crosshair time across all charts
+  mainChart.subscribeCrosshairMove(p => {
+    if (p?.time) {
+      try { volChart.setCrosshairPosition(p.seriesData?.get(candleSeries)?.open||0, p.time, volSeries); } catch(_){}
+      try { rsiChart.setCrosshairPosition(50, p.time, rsiSeries); } catch(_){}
+    }
+    // Update info bar
+    const d = p?.seriesData?.get(candleSeries);
+    if (d) {
+      $('ci-o').textContent = fmt(d.open); $('ci-h').textContent = fmt(d.high);
+      $('ci-l').textContent = fmt(d.low);  $('ci-c').textContent = fmt(d.close);
+    }
+    const vd = p?.seriesData?.get(volSeries);
+    if (vd) $('ci-v').textContent = vd.value?.toFixed(0)||'--';
+  });
+
+  // Sync time scales
+  mainChart.timeScale().subscribeVisibleLogicalRangeChange(r => {
+    if (r) { volChart.timeScale().setVisibleLogicalRange(r); rsiChart.timeScale().setVisibleLogicalRange(r); }
+  });
+
+  // Resize observer
+  new ResizeObserver(() => {
+    const w1 = $('main-chart').offsetWidth, h1 = $('main-chart').offsetHeight;
+    mainChart.resize(w1, h1);
+    const w2 = $('vol-chart').offsetWidth, h2 = $('vol-chart').offsetHeight;
+    volChart.resize(w2, h2);
+    const w3 = $('rsi-chart').offsetWidth, h3 = $('rsi-chart').offsetHeight;
+    rsiChart.resize(w3, h3);
+  }).observe($('main-chart').parentElement);
+
+  chartReady = true;
+}
+
+// ── Load and render candles ────────────────────────────────────────────────
+async function loadCandles(tf) {
+  try {
+    const res = await fetch(`/api/candles/${tf}`);
+    const json = await res.json();
+    if (!json.data) return;
+    candles = json.data;
+    renderCandles();
+  } catch(e) { console.error('candles', e); }
+  // Load chart pattern analysis in parallel
+  loadChartAnalysis(tf);
+}
+
+async function loadChartAnalysis(tf) {
+  try {
+    const res = await fetch(`/api/chart-analysis/${tf}`);
+    if (!res.ok) return;
+    chartAnalysis = await res.json();
+    if (chartReady) {
+      drawChartAnalysis(chartAnalysis);
+      renderStructurePanel(chartAnalysis);
+    }
+  } catch(e) { console.warn('chart-analysis', e); }
+}
+
+function renderCandles() {
+  if (!chartReady || !candles.length) return;
+
+  // Convert timestamps to unix seconds (lightweight-charts expects seconds)
+  const toSec = t => {
+    const d = new Date(t);
+    return Math.floor(d.getTime() / 1000);
+  };
+
+  const cdata = candles.map(c => ({
+    time:c.t ? toSec(c.t) : Math.floor(Date.now()/1000),
+    open:+c.o, high:+c.h, low:+c.l, close:+c.c
+  })).sort((a,b)=>a.time-b.time);
+
+  const closes = candles.map(c=>+c.c);
+  const e20    = ema(closes,20), e50=ema(closes,50), e200=ema(closes,200);
+  const vw     = vwapCalc(candles.map(c=>({h:+c.h,l:+c.l,c:+c.c,v:+c.v})));
+  const rsiArr = rsiCalc(closes);
+
+  // Update chart series
+  candleSeries.setData(cdata);
+
+  if (inds.ema20)  ema20Series.setData(cdata.map((d,i)=>({time:d.time,value:e20[i]})).filter(d=>d.value!=null));
+  if (inds.ema50)  ema50Series.setData(cdata.map((d,i)=>({time:d.time,value:e50[i]})).filter(d=>d.value!=null));
+  if (inds.ema200) ema200Series.setData(cdata.map((d,i)=>({time:d.time,value:e200[i]})).filter(d=>d.value!=null));
+  if (inds.vwap)   vwapSeries.setData(cdata.map((d,i)=>({time:d.time,value:vw[i]})).filter(d=>d.value!=null));
+
+  // Volume
+  const volData = candles.map((c,i) => ({
+    time: cdata[i].time, value: +c.v,
+    color: +c.c >= +c.o ? 'rgba(63,185,80,0.5)' : 'rgba(248,81,73,0.5)',
+  })).sort((a,b)=>a.time-b.time);
+  volSeries.setData(volData);
+
+  // RSI
+  const rsiData = rsiArr.map((v,i)=>v==null?null:{time:cdata[i]?.time,value:v}).filter(Boolean);
+  rsiSeries.setData(rsiData);
+
+  // Update info bar with latest
+  const last = cdata[cdata.length-1];
+  if (last) {
+    const idx = cdata.length-1;
+    $('ci-ema20').textContent = fmt(e20[idx]);
+    $('ci-ema50').textContent = fmt(e50[idx]);
+    $('ci-vwap').textContent  = fmt(vw[idx]);
+    $('ci-rsi').textContent   = rsiArr[idx]?.toFixed(1)||'--';
+  }
+
+  // Render overlays after candles
+  renderOverlays();
+  renderAIMarkers();
+  if (pineMarkers.length) applyPineMarkers();
+  // Draw chart structure analysis if already loaded
+  if (chartAnalysis) {
+    drawChartAnalysis(chartAnalysis);
+    renderStructurePanel(chartAnalysis);
+  }
+}
+
+// ── S/R + signal overlays ─────────────────────────────────────────────────
+let _srPriceLines = [];
+let _signalPriceLines = [];
+
+function renderOverlays() {
+  // Clear old S/R lines
+  _srPriceLines.forEach(pl => { try { candleSeries.removePriceLine(pl); } catch(_){} });
+  _srPriceLines = [];
+  _signalPriceLines.forEach(pl => { try { candleSeries.removePriceLine(pl); } catch(_){} });
+  _signalPriceLines = [];
+
+  if (!inds.sr) return;
+  const m = state.market || {};
+  (m.key_resistance||[]).slice(0,3).forEach(lvl => {
+    _srPriceLines.push(candleSeries.createPriceLine({
+      price:lvl, color:'rgba(248,81,73,0.6)', lineWidth:1,
+      lineStyle:2, axisLabelVisible:true, title:`R ${fmt(lvl)}`,
+    }));
+  });
+  (m.key_support||[]).slice(0,3).forEach(lvl => {
+    _srPriceLines.push(candleSeries.createPriceLine({
+      price:lvl, color:'rgba(63,185,80,0.6)', lineWidth:1,
+      lineStyle:2, axisLabelVisible:true, title:`S ${fmt(lvl)}`,
+    }));
+  });
+
+  if (!inds.levels) return;
+  const sig = state.signal || {};
+  const action = sig.signal;
+  if (action === 'LONG' || action === 'SHORT') {
+    const sl  = sig.stop_loss;
+    const tp  = (sig.take_profit||[]);
+    const ez  = sig.entry_zone||[];
+    if (sl) _signalPriceLines.push(candleSeries.createPriceLine({price:sl,color:'rgba(248,81,73,0.9)',lineWidth:1.5,axisLabelVisible:true,title:'SL'}));
+    if (tp[0]) _signalPriceLines.push(candleSeries.createPriceLine({price:tp[0],color:'rgba(63,185,80,0.7)',lineWidth:1,lineStyle:2,axisLabelVisible:true,title:'TP1'}));
+    if (tp[1]) _signalPriceLines.push(candleSeries.createPriceLine({price:tp[1],color:'rgba(63,185,80,0.9)',lineWidth:1.5,lineStyle:2,axisLabelVisible:true,title:'TP2'}));
+    if (ez[0]&&ez[1]) {
+      const em = (ez[0]+ez[1])/2;
+      _signalPriceLines.push(candleSeries.createPriceLine({price:em,color:'rgba(210,153,34,0.9)',lineWidth:1,axisLabelVisible:true,title:`ENTRY ${action}`}));
+    }
+  }
+}
+
+// ── AI markers ────────────────────────────────────────────────────────────
+function renderAIMarkers() {
+  aiMarkers = [];
+  if (!inds.ai || !candles.length) { _mergeAndSetMarkers(); return; }
+  const sig = state.signal || {};
+  if ((sig.signal === 'LONG' || sig.signal === 'SHORT') && candles.length) {
+    const last = candles[candles.length-1];
+    const toSec = t => Math.floor(new Date(t).getTime()/1000);
+    const time  = toSec(last.t);
+    aiMarkers.push({
+      time, position: sig.signal==='LONG' ? 'belowBar' : 'aboveBar',
+      color: sig.signal==='LONG' ? '#3fb950' : '#f85149',
+      shape: sig.signal==='LONG' ? 'arrowUp' : 'arrowDown',
+      text: `${sig.signal} ${(sig.confidence*100).toFixed(0)}%`,
+    });
+  }
+  _mergeAndSetMarkers();
+}
+
+function applyPineMarkers() {
+  if (!candles.length || !pineMarkers.length) return;
+  _mergeAndSetMarkers();
+}
+
+// ── Chart Pattern Analysis Overlays ───────────────────────────────────────
+
+function clearAnalysisOverlays() {
+  _analysisSeries.forEach(s => { try { mainChart.removeSeries(s); } catch(_){} });
+  _analysisSeries = [];
+  _analysisPLines.forEach(pl => { try { candleSeries.removePriceLine(pl); } catch(_){} });
+  _analysisPLines = [];
+}
+
+function drawChartAnalysis(data) {
+  if (!chartReady || !data || data.error) return;
+  clearAnalysisOverlays();
+  if (!inds.struct) return;
+
+  const patterns  = data.patterns  || [];
+  const sr_zones  = data.sr_zones  || [];
+  const pivots    = data.pivots    || [];
+
+  // ── Draw S/R zones ─────────────────────────────────────────────────────
+  sr_zones.forEach(z => {
+    const col = z.kind === 'resistance' ? 'rgba(248,81,73,0.7)' : 'rgba(63,185,80,0.7)';
+    const lsTop = 2, lsBot = 2; // dashed
+    try {
+      const topLine = candleSeries.createPriceLine({
+        price: z.high, color: col, lineWidth: 1, lineStyle: lsTop,
+        axisLabelVisible: true,
+        title: `${z.kind==='resistance'?'R':'S'} ×${z.touches}`,
+      });
+      const botLine = candleSeries.createPriceLine({
+        price: z.low, color: col, lineWidth: 1, lineStyle: lsBot,
+        axisLabelVisible: false, title: '',
+      });
+      _analysisPLines.push(topLine, botLine);
+    } catch(_){}
+  });
+
+  // ── Draw channel / compression lines ──────────────────────────────────
+  patterns.forEach(p => {
+    const geo = p.geometry || {};
+
+    if (p.type === 'channel' || p.type === 'compression') {
+      const col = p.type === 'channel' ? '#bc8cff' : '#d29922';
+      ['upper_line', 'lower_line'].forEach(lineKey => {
+        const pts = geo[lineKey];
+        if (!pts || pts.length < 2) return;
+        try {
+          const s = mainChart.addLineSeries({
+            color: col, lineWidth: 1,
+            lineStyle: p.type === 'compression' ? 2 : 0,  // dashed for compression
+            priceLineVisible: false, lastValueVisible: false,
+            crosshairMarkerVisible: false,
+            title: lineKey === 'upper_line' ? p.label : '',
+          });
+          s.setData(pts.map(pt => ({time: pt.ts, value: pt.value})));
+          _analysisSeries.push(s);
+        } catch(_){}
+      });
+    }
+
+    // Breakout level line
+    if (p.type === 'breakout' && geo.level) {
+      const col = geo.direction === 'bullish' ? '#3fb950' : '#f85149';
+      try {
+        const pl = candleSeries.createPriceLine({
+          price: geo.level, color: col, lineWidth: 2, lineStyle: 0,
+          axisLabelVisible: true, title: p.label,
+        });
+        _analysisPLines.push(pl);
+      } catch(_){}
+    }
+
+    // Fake breakout level line
+    if (p.type === 'fake_breakout' && geo.level) {
+      try {
+        const pl = candleSeries.createPriceLine({
+          price: geo.level, color: '#f0883e', lineWidth: 1, lineStyle: 1,
+          axisLabelVisible: true, title: '⚠ Fake BO',
+        });
+        _analysisPLines.push(pl);
+      } catch(_){}
+    }
+  });
+
+  // ── Draw pivot markers ─────────────────────────────────────────────────
+  if (pivots.length && candles.length) {
+    _updatePivotMarkers(pivots);
+  }
+}
+
+function _updatePivotMarkers(pivots) {
+  if (!candleSeries) return;
+  // Merge pivot markers with existing AI/Pine markers
+  const pivMk = pivots.map(p => ({
+    time:     p.ts,
+    position: p.kind === 'high' ? 'aboveBar' : 'belowBar',
+    color:    p.kind === 'high' ? 'rgba(248,81,73,0.6)' : 'rgba(63,185,80,0.6)',
+    shape:    'circle',
+    size:     0.6,
+    text:     '',
+  }));
+  _pivotMarkers = pivMk;
+  _mergeAndSetMarkers();
+}
+
+function _mergeAndSetMarkers() {
+  if (!candleSeries) return;
+  const all = [...aiMarkers, ...pineMarkers, ..._pivotMarkers]
+    .sort((a,b)=>a.time-b.time);
+  try { candleSeries.setMarkers(all); } catch(_){}
+}
+
+// ── Structure panel renderer ───────────────────────────────────────────────
+
+function renderStructurePanel(data) {
+  if (!data || data.error) return;
+  const s   = data.structure || {};
+  const ctx = data.signal_context || {};
+  const patterns  = data.patterns || [];
+  const sr_zones  = data.sr_zones || [];
+
+  // Trend badge
+  const trend = s.trend || 'ranging';
+  const tb = $('struct-trend-badge');
+  if (tb) {
+    tb.className = `struct-trend-badge ${trend}`;
+    tb.textContent = trend.toUpperCase();
+  }
+
+  // Chart bias + delta
+  const bias  = ctx.chart_bias || 'neutral';
+  const delta = ctx.score_delta || 0;
+  const bv = $('chart-bias-val');
+  if (bv) {
+    bv.textContent = bias.toUpperCase();
+    bv.style.color = bias==='bullish'?'var(--green)':bias==='bearish'?'var(--red)':'var(--muted)';
+  }
+  const dv = $('chart-delta-val');
+  if (dv) {
+    dv.textContent = (delta>=0?'+':'')+delta.toFixed(3);
+    dv.style.color = delta>0?'var(--green)':delta<0?'var(--red)':'var(--muted)';
+  }
+
+  // Swing sequence
+  const seqEl = $('struct-seq');
+  if (seqEl) {
+    seqEl.innerHTML = (s.sequence||[]).map(lbl =>
+      `<span class="seq-lbl ${lbl}">${lbl}</span>`
+    ).join('');
+  }
+
+  // Pivot levels
+  const fmtL = v => v ? `$${(+v).toLocaleString('en-US',{minimumFractionDigits:0,maximumFractionDigits:0})}` : '--';
+  if ($('struct-hh')) $('struct-hh').textContent = fmtL(s.last_hh);
+  if ($('struct-hl')) $('struct-hl').textContent = fmtL(s.last_hl);
+  if ($('struct-lh')) $('struct-lh').textContent = fmtL(s.last_lh);
+  if ($('struct-ll')) $('struct-ll').textContent = fmtL(s.last_ll);
+
+  // Patterns list
+  const patEl = $('pattern-list');
+  if (patEl) {
+    patEl.innerHTML = patterns.length ? patterns.map(p => `
+      <div class="pattern-row">
+        <span class="pattern-type ${p.type}">${p.type.replace('_',' ')}</span>
+        <span class="pattern-label">${p.label}</span>
+        <span class="pattern-strength">${(p.strength*100).toFixed(0)}%</span>
+      </div>
+    `).join('') : '<div style="font-size:9px;color:var(--muted)">No patterns detected</div>';
+  }
+
+  // S/R zones list
+  const srEl = $('sr-zone-list');
+  if (srEl) {
+    srEl.innerHTML = sr_zones.slice(0,8).map(z => `
+      <div class="sr-zone-row">
+        <span class="sr-zone-price">$${z.price.toLocaleString('en-US',{minimumFractionDigits:0,maximumFractionDigits:0})}</span>
+        <span class="sr-zone-kind ${z.kind}">${z.kind==='resistance'?'R':'S'}</span>
+        <span class="sr-zone-meta">×${z.touches} · ${(z.strength*100).toFixed(0)}%</span>
+      </div>
+    `).join('') || '<div style="font-size:9px;color:var(--muted)">None</div>';
+  }
+
+  // Chart blocks
+  const blEl = $('chart-blocks-list');
+  if (blEl) {
+    const blocks = ctx.chart_blocks || [];
+    blEl.innerHTML = blocks.length
+      ? blocks.map(b => `<div class="rejection-item">${b}</div>`).join('')
+      : '<div style="font-size:9px;color:var(--muted)">None</div>';
+  }
+}
+
+// ── Pine series on chart ──────────────────────────────────────────────────
+let _pineSeries = [];
+function clearPineSeries() {
+  _pineSeries.forEach(s => { try { mainChart.removeSeries(s); } catch(_){} });
+  _pineSeries = [];
+}
+
+function addPineSeries(plots) {
+  clearPineSeries();
+  plots.forEach(p => {
+    if (p.style === 'hline') {
+      const pl = candleSeries.createPriceLine({
+        price: p.value, color: p.color||'#7d8590',
+        lineWidth:1, lineStyle:2, axisLabelVisible:true, title:p.name,
+      });
+      _srPriceLines.push(pl);
+    } else if (p.data && p.data.length) {
+      const s = mainChart.addLineSeries({
+        color: p.color||'#58a6ff', lineWidth:1,
+        priceLineVisible:false, lastValueVisible:true, title:p.name,
+      });
+      s.setData(p.data);
+      _pineSeries.push(s);
+    }
+  });
+}
+
+// ── Side panel tabs ────────────────────────────────────────────────────────
+function switchTab(tab) {
+  ['signal','struct','ind','pine'].forEach(t => {
+    const el = $('content-'+t);
+    if (el) el.style.display = 'none';
+    const tl = $('tab-'+t);
+    if (tl) tl.className = 'side-tab' + (t===tab?' active':'');
+  });
+  const active = $('content-'+tab);
+  if (active) active.style.display = (tab==='pine') ? 'flex' : 'block';
+}
+
+// ── Indicator toggles ─────────────────────────────────────────────────────
+function toggleInd(key) {
+  inds[key] = !inds[key];
+  const tog = $('tog-'+key);
+  if (tog) { tog.className = 'toggle' + (inds[key]?' on':''); }
+  if (['ema20','ema50','ema200','vwap'].includes(key)) {
+    const series = {ema20:ema20Series,ema50:ema50Series,ema200:ema200Series,vwap:vwapSeries}[key];
+    if (series) series.applyOptions({visible:inds[key]});
+  }
+  if (key==='sr' || key==='levels') renderOverlays();
+  if (key==='ai') renderAIMarkers();
+  if (key==='struct') {
+    if (inds.struct && chartAnalysis) drawChartAnalysis(chartAnalysis);
+    else clearAnalysisOverlays();
+  }
+}
+
+// ── AI signal toggle ──────────────────────────────────────────────────────
+function toggleAI() {
+  showAI = !showAI;
+  inds.ai = showAI; inds.levels = showAI;
+  $('btn-ai').className = 'tb-btn' + (showAI?' active':'');
+  renderOverlays(); renderAIMarkers();
+}
+
+// ── Timeframe switch ───────────────────────────────────────────────────────
+function setTF(tf) {
+  currentTF = tf;
+  ['5m','15m','4h'].forEach(t => $(`tf-${t}`).className = 'tf-btn'+(t===tf?' active':''));
+  candles = []; clearPineSeries(); clearAnalysisOverlays(); pineMarkers = []; _pivotMarkers = [];
+  loadCandles(tf);
+}
+
+// ── Render signal panel ───────────────────────────────────────────────────
+function renderSignalPanel() {
+  const sig = state.signal || {};
+  const intel = state.intelligence || {};
+  const action = sig.signal || 'WAIT';
+
+  $('sig-badge').textContent = action;
+  $('sig-badge').className = `signal-badge ${action}`;
+
+  const conf = sig.confidence || 0;
+  $('sig-conf').textContent = (conf*100).toFixed(1) + '%';
+  const bar = $('conf-bar');
+  bar.style.width = (conf*100).toFixed(1)+'%';
+  bar.style.background = action==='LONG'?'var(--green)':action==='SHORT'?'var(--red)':'var(--muted)';
+
+  const thresh = intel.threshold || sig.threshold_required;
+  $('sig-thresh').textContent = thresh ? (+thresh).toFixed(2) : '--';
+  $('sig-regime').textContent = (intel.regime || sig.regime || '--').toUpperCase();
+
+  const bias = sig.directional_bias || '--';
+  const biasEl = $('sig-bias');
+  biasEl.textContent = bias.toUpperCase();
+  biasEl.className = 'sig-val ' + (bias==='bullish'?'green':bias==='bearish'?'red':'');
+
+  // Levels
+  const levBox = $('levels-box');
+  if (action==='LONG'||action==='SHORT') {
+    levBox.style.display = 'block';
+    const ez = sig.entry_zone||[];
+    $('sig-entry').textContent = ez.length?`$${fmt(ez[0])} – $${fmt(ez[1])}`:'--';
+    $('sig-sl').textContent    = sig.stop_loss ? `$${fmt(sig.stop_loss)}` : '--';
+    const tp = sig.take_profit||[];
+    $('sig-tp1').textContent   = tp[0] ? `$${fmt(tp[0])}` : '--';
+    $('sig-tp2').textContent   = tp[1] ? `$${fmt(tp[1])}` : '--';
+    $('sig-rr').textContent    = sig.risk_reward || '--';
+  } else levBox.style.display = 'none';
+
+  // Context
+  const ctx = sig.context || {};
+  const ctxEl = $('context-box');
+  const htfB = ctx.htf_bias||'--', ofB = ctx.order_flow_bias||'--';
+  ctxEl.innerHTML = `
+    <div class="ctx-row"><span style="font-size:9px;color:var(--muted);width:80px">HTF Bias</span><span class="ctx-badge ${htfB}">${htfB.toUpperCase()}</span></div>
+    <div class="ctx-row"><span style="font-size:9px;color:var(--muted);width:80px">Order Flow</span><span class="ctx-badge ${ofB}">${ofB.toUpperCase()}</span></div>
+    ${ctx.fake_breakout?`<div style="font-size:9px;color:var(--red);margin-top:3px">⚠ FAKE BREAKOUT</div>`:''}
+    ${ctx.near_resistance?`<div style="font-size:9px;color:var(--yellow);margin-top:2px">⚑ Near Resistance</div>`:''}
+    ${ctx.exhaustion?`<div style="font-size:9px;color:var(--orange);margin-top:2px">⊘ Exhaustion Detected</div>`:''}
+    ${(ctx.conflicts||[]).map(c=>`<div style="font-size:8px;color:var(--muted);margin-top:1px">↯ ${c}</div>`).join('')}
+  `;
+
+  // Reasoning
+  const reasons = sig.reasons_present || sig.reasoning || [];
+  const rejections = sig.rejections || [];
+  $('reasoning-list').innerHTML =
+    reasons.map(r=>`<div class="reason-item">${r}</div>`).join('') +
+    rejections.slice(0,5).map(r=>`<div class="rejection-item">${r}</div>`).join('');
+}
+
+// ── Render header ─────────────────────────────────────────────────────────
+function renderHeader() {
+  const p    = state.price;
+  const prev = state.prevPrice || p;
+  const chg  = prev > 0 ? ((p-prev)/prev*100) : 0;
+  const priceEl = $('tb-price');
+  if (priceEl) {
+    priceEl.textContent = '$' + p.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+    priceEl.style.color = p>prev?'var(--green)':p<prev?'var(--red)':'var(--text)';
+  }
+  const chgEl = $('tb-change');
+  if (chgEl) {
+    chgEl.textContent = (chg>=0?'+':'')+chg.toFixed(3)+'%';
+    chgEl.className = 'tb-change ' + (chg>=0?'pos':'neg');
+  }
+  const intel = state.intelligence || {};
+  const regime = intel.regime || state.signal?.regime || '';
+  if (regime) {
+    const rgEl = $('tb-regime');
+    rgEl.textContent = regime.toUpperCase();
+    rgEl.style.color = regime==='trending'?'var(--green)':regime==='ranging'?'var(--yellow)':'var(--muted)';
+  }
+}
+
+// ── Pine Script templates ─────────────────────────────────────────────────
+const TEMPLATES = {
+  rsi:`// RSI Overbought/Oversold Strategy
+rsiLength = input(14, "RSI Length")
+rsiOverbought = input(70, "Overbought")
+rsiOversold = input(30, "Oversold")
+rsi = ta.rsi(close, rsiLength)
+longCond = ta.crossover(rsi, rsiOversold)
+shortCond = ta.crossunder(rsi, rsiOverbought)
+if (longCond)
+    strategy.entry("Long", strategy.long)
+if (shortCond)
+    strategy.entry("Short", strategy.short)
+plot(rsi, "RSI", color.purple)`,
+
+  ema_cross:`// EMA Crossover Strategy
+fastLen = input(9, "Fast EMA")
+slowLen = input(21, "Slow EMA")
+fastEMA = ta.ema(close, fastLen)
+slowEMA = ta.ema(close, slowLen)
+longCond = ta.crossover(fastEMA, slowEMA)
+shortCond = ta.crossunder(fastEMA, slowEMA)
+if (longCond)
+    strategy.entry("Long", strategy.long)
+if (shortCond)
+    strategy.entry("Short", strategy.short)
+plot(fastEMA, "Fast EMA", color.yellow)
+plot(slowEMA, "Slow EMA", color.orange)`,
+
+  macd:`// MACD Strategy
+fastLen = input(12, "Fast")
+slowLen = input(26, "Slow")
+sigLen  = input(9,  "Signal")
+[macdLine, signalLine, hist] = ta.macd(close, fastLen, slowLen, sigLen)
+longCond  = ta.crossover(macdLine, signalLine)
+shortCond = ta.crossunder(macdLine, signalLine)
+if (longCond)
+    strategy.entry("Long", strategy.long)
+if (shortCond)
+    strategy.entry("Short", strategy.short)
+plot(macdLine,   "MACD",   color.blue)
+plot(signalLine, "Signal", color.orange)`,
+
+  bb:`// Bollinger Bands Mean Reversion
+length = input(20, "Length")
+mult   = input(2.0, "Multiplier")
+[upper, basis, lower] = ta.bb(close, length, mult)
+longCond  = close < lower
+shortCond = close > upper
+if (longCond)
+    strategy.entry("Long", strategy.long)
+if (shortCond)
+    strategy.entry("Short", strategy.short)
+plot(upper, "BB Upper", color.red)
+plot(basis, "BB Basis", color.gray)
+plot(lower, "BB Lower", color.green)`,
+
+  vwap:`// VWAP Deviation Strategy
+vwapVal = ta.vwap
+dev = ta.atr(14)
+upperBand = vwapVal + dev * 2
+lowerBand = vwapVal - dev * 2
+longCond  = close < lowerBand
+shortCond = close > upperBand
+if (longCond)
+    strategy.entry("Long", strategy.long)
+if (shortCond)
+    strategy.entry("Short", strategy.short)
+plot(vwapVal,   "VWAP",       color.purple)
+plot(upperBand, "VWAP Upper", color.red)
+plot(lowerBand, "VWAP Lower", color.green)`,
+};
+
+function loadTemplate(name) {
+  $('pine-editor').value = TEMPLATES[name] || '';
+}
+
+// ── Run Pine Script ────────────────────────────────────────────────────────
+async function runPine() {
+  const code = $('pine-editor').value.trim();
+  if (!code) return;
+  $('pine-status').textContent = 'Running…';
+  $('pine-status').className = 'pine-status';
+  $('btn-pine').className = 'tb-btn pine-active';
+
+  try {
+    const res = await fetch('/api/pine/execute', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({code, tf: currentTF}),
+    });
+    const json = await res.json();
+
+    if (json.errors && json.errors.length) {
+      $('pine-status').textContent = '✗ ' + json.errors[0];
+      $('pine-status').className = 'pine-status err';
+      return;
+    }
+
+    const signals = json.signals || [];
+    const plots   = json.plots   || [];
+
+    // Update status
+    $('pine-status').textContent = `✓ ${signals.length} signals, ${plots.length} plots`;
+    $('pine-status').className   = 'pine-status ok';
+
+    // Render Pine plots on chart
+    addPineSeries(plots);
+
+    // Render Pine markers
+    pineMarkers = signals.map(s => ({
+      time:  s.ts,
+      position: s.action==='LONG' ? 'belowBar' : 'aboveBar',
+      color:    s.action==='LONG' ? '#d29922'  : '#bc8cff',
+      shape:    s.action==='LONG' ? 'arrowUp'  : 'arrowDown',
+      text:  `Pine ${s.action}`,
+    })).sort((a,b)=>a.time-b.time);
+    applyPineMarkers();
+
+    // Render signal list in panel
+    const listEl = $('pine-signals-list');
+    const recent = signals.slice(-10).reverse();
+    listEl.innerHTML = recent.length ? recent.map(s => `
+      <div class="pine-sig">
+        <span class="pine-sig-action ${s.action}">${s.action}</span>
+        <span style="color:var(--text)">$${fmt(s.price)}</span>
+        <span style="color:var(--muted)">${s.label}</span>
+      </div>
+    `).join('') : '<div style="font-size:9px;color:var(--muted);padding:4px 0">No signals on this data</div>';
+
+  } catch(e) {
+    $('pine-status').textContent = '✗ Network error';
+    $('pine-status').className = 'pine-status err';
+  }
+}
+
+// ── WebSocket ──────────────────────────────────────────────────────────────
+let ws, wsRetry = 1000;
+
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws/stream`);
+
+  ws.onopen = () => {
+    wsRetry = 1000;
+    const el = $('ws-status');
+    if (el) { el.className='ws-dot live'; el.innerHTML='<div class="dot"></div><span>LIVE</span>'; }
+  };
+
+  ws.onmessage = evt => {
+    const d = JSON.parse(evt.data);
+    state.prevPrice = state.price;
+    state.price    = d.price || state.price;
+    state.signal   = d.signal || {};
+    state.market   = d.market || {};
+    state.intelligence = d.intelligence || {};
+    state.order_book   = d.order_book || {};
+
+    renderHeader();
+    renderSignalPanel();
+    renderOverlays();
+    renderAIMarkers();
+  };
+
+  ws.onclose = () => {
+    const el = $('ws-status');
+    if (el) { el.className='ws-dot'; el.innerHTML='<div class="dot"></div><span>RECONNECTING</span>'; }
+    setTimeout(connectWS, wsRetry);
+    wsRetry = Math.min(wsRetry*2, 30000);
+  };
+  ws.onerror = () => ws.close();
+}
+
+// ── Boot ───────────────────────────────────────────────────────────────────
+async function boot() {
+  initCharts();
+  await loadCandles(currentTF);
+  connectWS();
+}
+document.addEventListener('DOMContentLoaded', boot);
+</script>
+</body>
+</html>
