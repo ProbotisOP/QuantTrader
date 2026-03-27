@@ -1,0 +1,103 @@
+//@version=6
+strategy(
+    title              = "Gaussian Channel + Stoch RSI",
+    overlay            = true,
+    initial_capital    = 100000,
+    default_qty_type   = strategy.percent_of_equity,
+    default_qty_value  = 100,
+    commission_type    = strategy.commission.percent,
+    commission_value   = 0.1,
+    slippage           = 0,
+    pyramiding         = 1,
+    calc_on_every_tick = false
+)
+
+// ── Inputs ────────────────────────────────────────────────────────────────────
+i_len   = input.int  (20,  "Gaussian Length",     minval=5, maxval=500)
+i_mult  = input.float(2.0, "Channel Multiplier",  minval=0.1, step=0.1)
+i_rsi   = input.int  (14,  "RSI Length",          minval=1)
+i_stoch = input.int  (14,  "Stoch Length",        minval=1)
+i_k     = input.int  (3,   "K Smoothing",         minval=1)
+i_d     = input.int  (3,   "D Smoothing",         minval=1)
+
+// ── Gaussian Weighted Moving Average ──────────────────────────────────────────
+// Uses a Gaussian (normal) kernel — weights fall off symmetrically from center.
+// sigma = len/6 keeps ~99.7% of weight within the window.
+gaussWMA(src, len) =>
+    half  = float(len - 1) / 2.0
+    sigma = float(len) / 6.0
+    denom = 2.0 * sigma * sigma
+    wSum  = 0.0
+    nSum  = 0.0
+    for i = 0 to len - 1
+        x    = float(i) - half
+        w    = math.exp(-(x * x) / denom)
+        wSum += src[i] * w
+        nSum += w
+    wSum / nSum
+
+// ── Gaussian Weighted Standard Deviation ──────────────────────────────────────
+// Accepts the pre-computed mid to avoid recalculating the kernel twice.
+gaussSTD(src, len, mid) =>
+    half  = float(len - 1) / 2.0
+    sigma = float(len) / 6.0
+    denom = 2.0 * sigma * sigma
+    wSum  = 0.0
+    nSum  = 0.0
+    for i = 0 to len - 1
+        x    = float(i) - half
+        w    = math.exp(-(x * x) / denom)
+        d    = src[i] - mid
+        wSum += d * d * w
+        nSum += w
+    math.sqrt(wSum / nSum)
+
+// ── Gaussian Channel ──────────────────────────────────────────────────────────
+gcMid   = gaussWMA(close, i_len)
+gcStd   = gaussSTD(close, i_len, gcMid)
+gcUpper = gcMid + gcStd * i_mult
+gcLower = gcMid - gcStd * i_mult
+
+// ── Stochastic RSI ────────────────────────────────────────────────────────────
+rsiVal   = ta.rsi(close, i_rsi)
+rsiLow   = ta.lowest (rsiVal, i_stoch)
+rsiHigh  = ta.highest(rsiVal, i_stoch)
+stochRaw = 100.0 * (rsiVal - rsiLow) / math.max(rsiHigh - rsiLow, 1e-10)
+kLine    = ta.sma(stochRaw, i_k)
+dLine    = ta.sma(kLine,    i_d)
+
+// ── Date Range ────────────────────────────────────────────────────────────────
+inRange = time >= timestamp("2018-01-01T00:00:00") and
+          time <  timestamp("2069-01-01T00:00:00")
+
+// ── Signal Logic ──────────────────────────────────────────────────────────────
+// BUY  : close breaks above upper band AND stoch K is above D (momentum rising)
+// EXIT : close falls back below upper band  (long only — no shorting)
+longEntry = close > gcUpper and kLine > dLine
+longExit  = close < gcUpper
+
+// ── Orders ────────────────────────────────────────────────────────────────────
+if inRange
+    if longEntry and strategy.position_size <= 0
+        strategy.entry("Long", strategy.long)
+    if longExit  and strategy.position_size > 0
+        strategy.close("Long")
+
+// ── Visuals ───────────────────────────────────────────────────────────────────
+midLine   = plot(gcMid,   "GC Mid",   color=color.new(color.yellow, 20), linewidth=1)
+upperLine = plot(gcUpper, "GC Upper", color=color.new(color.green,   0), linewidth=2)
+lowerLine = plot(gcLower, "GC Lower", color=color.new(color.red,     0), linewidth=1)
+
+fill(upperLine, lowerLine,
+     color = strategy.position_size > 0
+              ? color.new(color.green, 88)
+              : color.new(color.blue,  92),
+     title = "Channel Fill")
+
+// Signal dots
+plotshape(longEntry and strategy.position_size <= 0,
+          title="Buy",  style=shape.triangleup,
+          location=location.belowbar, color=color.green, size=size.small)
+plotshape(longExit  and strategy.position_size > 0,
+          title="Exit", style=shape.triangledown,
+          location=location.abovebar, color=color.red,   size=size.small)

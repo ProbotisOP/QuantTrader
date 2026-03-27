@@ -143,6 +143,43 @@ def _lowest(src: np.ndarray, length: int) -> np.ndarray:
     return out
 
 
+def _gaussian_wma(src: np.ndarray, length: int) -> np.ndarray:
+    """Gaussian kernel-weighted moving average (sigma = length/6)."""
+    n     = len(src)
+    out   = np.full(n, np.nan)
+    half  = (length - 1) / 2.0
+    sigma = length / 6.0
+    denom = 2.0 * sigma * sigma
+    idxs  = np.arange(length, dtype=float)
+    weights = np.exp(-((idxs - half) ** 2) / denom)   # shape (length,)
+    weights /= weights.sum()
+    for i in range(length - 1, n):
+        window = src[i - length + 1: i + 1][::-1]     # newest first → oldest last
+        if not np.any(np.isnan(window)):
+            out[i] = np.dot(window, weights)
+    return out
+
+
+def _gaussian_std(src: np.ndarray, length: int) -> np.ndarray:
+    """Gaussian kernel-weighted standard deviation (sigma = length/6)."""
+    n     = len(src)
+    out   = np.full(n, np.nan)
+    half  = (length - 1) / 2.0
+    sigma = length / 6.0
+    denom = 2.0 * sigma * sigma
+    idxs  = np.arange(length, dtype=float)
+    weights = np.exp(-((idxs - half) ** 2) / denom)
+    weights /= weights.sum()
+    mid   = _gaussian_wma(src, length)
+    for i in range(length - 1, n):
+        if np.isnan(mid[i]):
+            continue
+        window = src[i - length + 1: i + 1][::-1]
+        if not np.any(np.isnan(window)):
+            out[i] = np.sqrt(np.dot((window - mid[i]) ** 2, weights))
+    return out
+
+
 # ─── Pine→Python transpiler ───────────────────────────────────────────────────
 
 _SUBS = [
@@ -178,10 +215,23 @@ _SUBS = [
     (r'ta\.macd\(',                          '__macd('),
     (r'ta\.stoch\(',                         '__stoch('),
     (r'ta\.mom\(',                           '__mom('),
+    (r'ta\.gaussian_wma\(',                  '_gaussian_wma('),
+    (r'ta\.gaussian_std\(',                  '_gaussian_std('),
     # plot / display
     (r'\bplot\(',                            '__plot('),
     (r'\bhline\(',                           '__hline('),
     (r'\bbgcolor\(',                         '__bgcolor('),
+    (r'\bplotshape\(',                       '__plotshape('),
+    (r'\bfill\(',                            '__fill('),
+    # strategy state
+    (r'strategy\.position_size\b',           '0.0'),
+    # display / location / shape / size literals (visual-only, no-op values)
+    (r'display\.none\b',                     'None'),
+    (r'location\.\w+\b',                     '"location"'),
+    (r'shape\.\w+\b',                        '"shape"'),
+    (r'size\.\w+\b',                         '"size"'),
+    # timestamp() → numeric epoch seconds (approximate, strip call for safety)
+    (r'timestamp\(["\'][^"\']+["\']\)',       '0'),
     # color
     (r'color\.red\b',                        '"#f85149"'),
     (r'color\.green\b',                      '"#3fb950"'),
@@ -197,12 +247,14 @@ _SUBS = [
     (r'\binput\.float\(',                    '__input_float('),
     (r'\binput\.bool\(',                     '__input_bool('),
     (r'\binput\(',                           '__input('),
-    # math
-    (r'\bmath\.abs\(',                       'abs('),
-    (r'\bmath\.max\(',                       'max('),
-    (r'\bmath\.min\(',                       'min('),
-    (r'\bmath\.sqrt\(',                      'math.sqrt('),
-    (r'\bmath\.round\(',                     'round('),
+    # math — use numpy variants so they work element-wise on arrays
+    (r'\bmath\.abs\(',                       'np.abs('),
+    (r'\bmath\.max\(',                       'np.maximum('),
+    (r'\bmath\.min\(',                       'np.minimum('),
+    (r'\bmath\.sqrt\(',                      'np.sqrt('),
+    (r'\bmath\.round\(',                     'np.round('),
+    (r'\bmath\.log\(',                       'np.log('),
+    (r'\bmath\.pow\(',                       'np.power('),
     (r'\bnz\(',                              '__nz('),
     # bar vars
     (r'\bbar_index\b',                       '__bar_index'),
@@ -212,12 +264,39 @@ _SUBS = [
     # handled separately
 ]
 
-_OFFSET_RE = re.compile(r'(\w+)\[(\d+)\]')
+_OFFSET_RE  = re.compile(r'(\w+)\[(\d+)\]')
+_BLOCK_RE   = re.compile(r'^(\s*(?:if|elif|else|for|while)\b.*)(?<!:)\s*$')
+_ASSIGN_RE  = re.compile(r'^(\s*\w+\s*=\s*)(.+)$')
 
 
-_BLOCK_RE = re.compile(
-    r'^(\s*(?:if|elif|else|for|while)\b.*)(?<!:)\s*$'
-)
+def _fix_logical(expr: str) -> str:
+    """
+    Replace Pine-style boolean 'and'/'or' with numpy-safe '&'/'|'.
+    Wraps each operand in parentheses to preserve precedence, e.g.:
+      close > gcUpper and kLine > dLine
+      → (close > gcUpper) & (kLine > dLine)
+    """
+    for word, op in ((' and ', ' & '), (' or ', ' | ')):
+        if word.strip() not in expr:
+            continue
+        parts = re.split(r'\b' + word.strip() + r'\b', expr)
+        if len(parts) > 1:
+            expr = '(' + (')' + op + '(').join(p.strip() for p in parts) + ')'
+    return expr
+
+
+def _fix_logical_in_lines(lines: list[str]) -> list[str]:
+    """Apply _fix_logical to assignment RHS lines (non-block-starters)."""
+    out = []
+    for line in lines:
+        stripped = line.lstrip()
+        if ('and' in line or 'or' in line) and \
+           not re.match(r'(if|elif|else|for|while|def)\b', stripped):
+            m = _ASSIGN_RE.match(line)
+            if m:
+                line = m.group(1) + _fix_logical(m.group(2))
+        out.append(line)
+    return out
 
 _ENTRY_CALLS = ('__entry(', '__close(', '__close_all(')
 
@@ -241,7 +320,7 @@ def _restructure_if_blocks(lines: list[str]) -> list[str]:
         indent = line[: len(line) - len(stripped)]
 
         if stripped.startswith('if ') and stripped.endswith(':'):
-            cond = stripped[3:-1].strip()
+            cond = _fix_logical(stripped[3:-1].strip())
             # collect indented body
             body: list[tuple[str, str]] = []
             j = i + 1
@@ -275,10 +354,51 @@ def _restructure_if_blocks(lines: list[str]) -> list[str]:
     return out
 
 
+_FUNC_DEF_RE = re.compile(r'^\s*\w+\s*\([^)]*\)\s*=>\s*$')
+
+def _strip_pine_funcs(lines: list[str]) -> list[str]:
+    """
+    Remove Pine Script user-defined function blocks (name(params) => body).
+    The body is identified by deeper indentation than the definition line.
+    These are unsupported in the executor; strategies should use ta.* builtins.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if _FUNC_DEF_RE.match(line):
+            def_indent = len(line) - len(line.lstrip())
+            i += 1
+            # skip all lines more indented than the definition
+            while i < len(lines):
+                bl = lines[i]
+                bs = bl.lstrip()
+                if bs and (len(bl) - len(bs)) > def_indent:
+                    i += 1
+                else:
+                    break
+        else:
+            out.append(line)
+            i += 1
+    return out
+
+
 def _pine_to_python(code: str) -> str:
     """Transpile Pine Script to executable Python."""
+    # Pre-process: collapse multi-line inRange definition to a single True assignment.
+    # Pine allows implicit line continuation after 'and'; Python does not.
+    # Pattern: "inRange = <expr> and\n    <continuation>" → "inRange = True"
+    code = re.sub(
+        r'\binRange\b\s*=[^\n]+(?:\n[ \t]+[^\n]+)*',
+        'inRange = True',
+        code,
+    )
+
+    # Strip unsupported user-defined function blocks first
+    raw_lines = _strip_pine_funcs(code.splitlines())
+
     lines = []
-    for raw in code.splitlines():
+    for raw in raw_lines:
         line = raw
         for pat, repl in _SUBS:
             line = re.sub(pat, repl, line)
@@ -287,6 +407,8 @@ def _pine_to_python(code: str) -> str:
         # Add ':' to if/elif/else/for/while lines that are missing it
         line = _BLOCK_RE.sub(lambda m: m.group(1) + ':', line)
         lines.append(line)
+    # Convert 'and'/'or' in assignment RHS to numpy-safe '&'/'|'
+    lines = _fix_logical_in_lines(lines)
     # Convert if-cond → __entry(when=) to avoid numpy boolean ambiguity
     lines = _restructure_if_blocks(lines)
     return '\n'.join(lines)
@@ -332,6 +454,9 @@ def execute(code: str, df: pd.DataFrame) -> dict:
             _closes.append((int(i), label))
 
     def __close_all(**kw): pass
+
+    def __plotshape(*args, **kw): pass   # no-op — visual only
+    def __fill(*args, **kw): pass        # no-op — visual only
 
     def __plot(series, title: str = "", color: str = "#58a6ff",
                linewidth: int = 1, style: str = "line", **kw):
@@ -386,6 +511,29 @@ def execute(code: str, df: pd.DataFrame) -> dict:
         out[length:] = arr[length:] - arr[:n - length]
         return out
 
+    # Build a `ta` namespace object so that any ta.xxx(…) calls that slip through
+    # the regex substitutions (e.g. due to extra whitespace) still resolve.
+    # Use SimpleNamespace so functions are stored as plain attributes (no method binding).
+    from types import SimpleNamespace
+    _ta_ns = SimpleNamespace(
+        rsi          = _rsi,
+        ema          = _ema,
+        sma          = _sma,
+        wma          = _wma,
+        atr          = lambda length=14: _atr(high, low, close, length),
+        vwap         = lambda: _vwap(high, low, close, volume),
+        highest      = _highest,
+        lowest       = _lowest,
+        crossover    = _crossover,
+        crossunder   = _crossunder,
+        bb           = lambda src, length=20, mult=2.0: _bb(np.asarray(src, float), length, mult),
+        macd         = lambda src, fast=12, slow=26, sig=9: _macd(np.asarray(src, float), fast, slow, sig),
+        stoch        = lambda src, h, l, length=14: _stoch(np.asarray(src, float), np.asarray(h, float), np.asarray(l, float), length),
+        mom          = lambda src, length: __mom(src, length),
+        gaussian_wma = _gaussian_wma,
+        gaussian_std = _gaussian_std,
+    )
+
     ns = {
         # series
         "close":   close, "open": open_, "high": high, "low": low,
@@ -395,15 +543,23 @@ def execute(code: str, df: pd.DataFrame) -> dict:
         "ohlc4":   (open_ + high + low + close) / 4,
         "__bar_index": np.arange(n, dtype=float),
         "__n_bars":    n - 1,
-        # TA functions
+        # ta.* namespace (fallback for unsubstituted calls)
+        "ta":      _ta_ns,
+        # TA functions (also exposed directly for substituted calls)
         "_rsi": _rsi, "_ema": _ema, "_sma": _sma, "_wma": _wma,
         "_crossover": _crossover, "_crossunder": _crossunder,
         "_highest": _highest, "_lowest": _lowest,
+        "_gaussian_wma": _gaussian_wma, "_gaussian_std": _gaussian_std,
         "__atr": __atr, "__vwap": __vwap,
         "__bb": __bb, "__macd": __macd, "__stoch": __stoch, "__mom": __mom,
+        # strategy state (read-only scalar used in conditions)
+        "strategy": type("_S", (), {
+            "position_size": 0.0, "long": "long", "short": "short",
+        })(),
         # output collectors
         "__entry": __entry, "__close": __close, "__close_all": __close_all,
         "__plot": __plot, "__hline": __hline, "__bgcolor": __bgcolor,
+        "__plotshape": __plotshape, "__fill": __fill,
         # input helpers
         "__input": __input, "__input_int": __input_int,
         "__input_float": __input_float, "__input_bool": __input_bool,

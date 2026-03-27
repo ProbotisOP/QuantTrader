@@ -1,34 +1,27 @@
 """
-BTC AI Trading System — Entry Point
-─────────────────────────────────────
-Boot sequence:
-  1. Load historical candles (15m + 4H)
-  2. Start Binance WebSocket streams
-  3. Start all agents
-  4. Start FastAPI server
+BTC Trading Terminal — Entry Point
+────────────────────────────────────
+1. Load historical candles (5m, 15m, 4H)
+2. Start Binance WebSocket streams
+3. Start FastAPI server
 """
 import asyncio
 import logging
 import sys
 import os
+import time
 
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-# Ensure project root is on path
 sys.path.insert(0, os.path.dirname(__file__))
 
-from config import config
 from data.data_store import store
 from data.historical import load_all_historical, refresh_candles_loop
 from data.binance_ws import start_all_streams
-from orchestrator.agent_orchestrator import AgentOrchestrator
 from api.routes import attach_routes
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Logging
-# ──────────────────────────────────────────────────────────────────────────────
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
@@ -36,75 +29,99 @@ logging.basicConfig(
 )
 logger = logging.getLogger("main")
 
-# ──────────────────────────────────────────────────────────────────────────────
-# FastAPI app
-# ──────────────────────────────────────────────────────────────────────────────
-app = FastAPI(
-    title="BTC AI Trading System",
-    description="Multi-agent real-time BTC/USDT trading intelligence",
-    version="1.0.0",
-)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app = FastAPI(title="BTC Trading Terminal")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
-orchestrator = AgentOrchestrator(store)
-attach_routes(app, store, orchestrator)
+attach_routes(app, store)
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Startup
-# ──────────────────────────────────────────────────────────────────────────────
+async def _paper_trading_loop():
+    """Live loop: checks TP/SL every 10 s and feeds new crossover signals."""
+    from agents.paper_trader import paper_trader
+    from agents.volatility_derivative import analyse
+
+    while True:
+        await asyncio.sleep(10)
+        try:
+            price = store.get_price()
+            if price <= 0:
+                continue
+            ts = int(time.time())
+
+            paper_trader.on_price(price, ts)
+
+            df = store.get_candles("15m")
+            if df.empty:
+                continue
+
+            result  = analyse(df)
+            signals = result.get("signals_history", [])
+
+            # 1. Feed the latest crossover signal (handles new crossovers)
+            if signals:
+                s = signals[-1]
+                paper_trader.on_signal(
+                    signal=s["action"], price=s["price"],
+                    tp=s["tp"], sl=s["sl"], ts=s["ts"],
+                )
+
+            # 2. Gap-fill: if no open trade but signal is active, re-enter at
+            #    live price so a trade that closed (TP/SL) gets replaced while
+            #    the signal condition is still valid.
+            cur_sig = result.get("signal", "HOLD")
+            if cur_sig != "HOLD" and paper_trader.open_trade is None:
+                tp_price = result.get("tp")
+                sl_price = result.get("sl")
+                if tp_price and sl_price:
+                    paper_trader.on_signal(
+                        signal=cur_sig, price=price,
+                        tp=tp_price, sl=sl_price,
+                        ts=ts,   # fresh wall-clock ts always passes the guard
+                    )
+
+        except Exception as exc:
+            logger.error(f"[paper] loop error: {exc}")
+
+
 @app.on_event("startup")
 async def startup():
-    logger.info("=" * 60)
-    logger.info("  BTC AI TRADING SYSTEM  —  Starting...")
-    logger.info("=" * 60)
+    from agents.paper_trader import paper_trader
+    from agents.volatility_derivative import analyse
 
-    # Step 1: Load historical data before anything else
-    logger.info("Step 1: Loading historical OHLCV data...")
+    logger.info("=" * 50)
+    logger.info("  BTC TRADING TERMINAL  —  Starting...")
+    logger.info("=" * 50)
+
+    logger.info("Loading historical OHLCV data...")
     await load_all_historical(store)
-
-    # Verify data loaded
     df15 = store.get_candles("15m")
-    df4h = store.get_candles("4h")
-    logger.info(f"  ✓ 15m candles: {len(df15)} | 4H candles: {len(df4h)}")
-    logger.info(f"  ✓ Latest 15m close: {df15['close'].iloc[-1]:,.2f}" if not df15.empty else "  ✗ No 15m data")
+    logger.info(f"  15m candles: {len(df15)}  |  price: {df15['close'].iloc[-1]:,.2f}" if not df15.empty else "  No data")
 
-    # Step 2: Start WebSocket streams (background)
-    logger.info("Step 2: Starting Binance WebSocket streams...")
+    # Replay all historical signals NOW — before serving any requests
+    # so the UI shows trades immediately on first page load
+    try:
+        result  = analyse(df15)
+        signals = result.get("signals_history", [])
+        paper_trader.replay(signals, df15)
+        price = float(df15["close"].iloc[-1])
+        paper_trader.on_price(price, int(time.time()))
+        stats = paper_trader.get_status()["stats"]
+        logger.info(
+            f"[paper] replayed {len(signals)} signals → "
+            f"{stats['total']} trades  "
+            f"{stats['wins']}W / {stats['losses']}L  "
+            f"rate={stats['success_rate']}%"
+        )
+    except Exception as exc:
+        logger.error(f"[paper] startup replay error: {exc}")
+
     asyncio.create_task(start_all_streams())
-
-    # Step 3: Periodic candle refresh
     asyncio.create_task(refresh_candles_loop(store, interval_sec=60))
+    asyncio.create_task(_paper_trading_loop())
 
-    # Step 4: Start agents
-    logger.info("Step 3: Starting agent orchestrator...")
-    asyncio.create_task(orchestrator.start())
-
-    logger.info("=" * 60)
-    logger.info("  System ready. API at http://localhost:8080")
-    logger.info("  Endpoints:")
-    logger.info("    GET  /status        — System health")
-    logger.info("    GET  /signal        — Latest trade signal")
-    logger.info("    GET  /signal/history — Signal history")
-    logger.info("    GET  /market        — Full market snapshot")
-    logger.info("    GET  /chart         — Interactive chart (HTML)")
-    logger.info("    WS   /ws/price      — Live price stream")
-    logger.info("=" * 60)
+    logger.info("  Chart at http://localhost:8080")
+    logger.info("=" * 50)
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Run
-# ──────────────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    uvicorn.run(
-        "main:app",
-        host="0.0.0.0",
-        port=8080,
-        reload=False,
-        log_level="info",
-    )
+    uvicorn.run("main:app", host="0.0.0.0", port=8080, reload=False, log_level="info")
