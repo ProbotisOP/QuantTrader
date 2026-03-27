@@ -6,7 +6,7 @@
 
 **Your desk. Your data. Zero exchange keys for the basics.**
 
-<img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&size=18&duration=2500&pause=800&color=6C63FF&center=true&vCenter=true&width=500&lines=Streaming+real+BTC%2FUSDT+data...;Volatility-driven+signals+⚡;Paper+trading+with+real+logic;Pine-style+strategies+inside" />
+*A live BTC/USDT terminal that streams real candles, runs a volatility-derivative brain, paper-trades with real TP/SL logic, and lets you throw Pine-style ideas at the same stack.*
 
 <br/>
 

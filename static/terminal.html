@@ -303,6 +303,7 @@ header{
       <!-- Current signal -->
       <div class="vol-signal-bar">
         <span class="vol-badge HOLD" id="vol-badge">HOLD</span>
+        <span id="vol-regime" style="font-size:9px;letter-spacing:.08em;color:#7d8590;margin-left:4px">NEUTRAL</span>
         <div class="vol-price-group">
           <span class="lbl">ENTRY</span>
           <span class="val" id="vol-entry">--</span>
@@ -349,14 +350,16 @@ header{
 
       <!-- Params -->
       <div class="vol-params">
-        <span class="vol-param-label">PERIOD</span>
-        <input class="vol-param-input" id="vp-smooth" type="number" value="14" min="3" max="100">
+        <span class="vol-param-label">SMOOTH</span>
+        <input class="vol-param-input" id="vp-smooth" type="number" value="10" min="3" max="100">
         <span class="vol-param-label">LOOKBACK</span>
-        <input class="vol-param-input" id="vp-look"   type="number" value="20" min="5" max="200">
-        <span class="vol-param-label">TP$</span>
-        <input class="vol-param-input" id="vp-tp"     type="number" value="7.5" min="1" max="50" step="0.5">
-        <span class="vol-param-label">SL$</span>
-        <input class="vol-param-input" id="vp-sl"     type="number" value="35"  min="5" max="200" step="1">
+        <input class="vol-param-input" id="vp-look"   type="number" value="14" min="5" max="200">
+        <span class="vol-param-label">TREND EMA</span>
+        <input class="vol-param-input" id="vp-trend"  type="number" value="50" min="10" max="200">
+        <span class="vol-param-label">TP%</span>
+        <input class="vol-param-input" id="vp-tp"     type="number" value="0.40" min="0.05" max="5" step="0.05">
+        <span class="vol-param-label">SL%</span>
+        <input class="vol-param-input" id="vp-sl"     type="number" value="0.15" min="0.05" max="5" step="0.05">
         <button class="vol-apply-btn" onclick="applyVolParams()">APPLY</button>
         <button class="vol-apply-btn" style="background:var(--surface3);color:var(--muted);border:1px solid var(--border2)" onclick="loadVolStatus()">↺</button>
       </div>
@@ -927,13 +930,15 @@ function renderVolPanel(d){
 
 async function fetchVolAnalyse(){
   try{
-    const smooth=parseInt($('vp-smooth')?.value)||14;
-    const look  =parseInt($('vp-look')?.value)||20;
-    const tp    =parseFloat($('vp-tp')?.value)||7.5;
-    const sl    =parseFloat($('vp-sl')?.value)||35;
+    const smooth =parseInt($('vp-smooth')?.value)||10;
+    const look   =parseInt($('vp-look')?.value)||14;
+    const trend  =parseInt($('vp-trend')?.value)||50;
+    const tp     =parseFloat($('vp-tp')?.value)||0.40;
+    const sl     =parseFloat($('vp-sl')?.value)||0.15;
     const r=await fetch('/api/volatility/analyse',{
       method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({tf:currentTF,smooth_period:smooth,peak_lookback:look,tp_pips:tp,sl_pips:sl}),
+      body:JSON.stringify({tf:currentTF,smooth_period:smooth,peak_lookback:look,
+                           trend_period:trend,tp_pct:tp,sl_pct:sl}),
     });
     const d=await r.json();
     if(!d||d.error)return;
@@ -942,19 +947,46 @@ async function fetchVolAnalyse(){
   }catch(e){console.warn('vol analyse',e);}
 }
 
+// Regime label colours
+const _REGIME_COLOR={expansion:'#3fb950',compression:'#d29922',neutral:'#7d8590'};
+
 function renderVolSignal(d){
-  const sig=d.signal||'HOLD';
-  const badge=$('vol-badge');
+  const sig    = d.signal||'HOLD';
+  const regime = d.regime||'neutral';
+  const badge  = $('vol-badge');
   if(badge){badge.textContent=sig;badge.className='vol-badge '+sig;}
-  $('vol-entry').textContent = sig!=='HOLD'?'$'+fmt(d.entry):'--';
-  $('vol-tp').textContent    = d.tp!=null?'$'+fmt(d.tp):'--';
-  $('vol-sl').textContent    = d.sl!=null?'$'+fmt(d.sl):'--';
+
+  // Regime pill — show next to signal
+  const regEl=$('vol-regime');
+  if(regEl){
+    regEl.textContent=regime.toUpperCase();
+    regEl.style.color=_REGIME_COLOR[regime]||'#7d8590';
+  }
+
+  if(sig!=='HOLD'){
+    const entryV = d.entry;
+    $('vol-entry').textContent='$'+fmt(entryV);
+    if(d.tp!=null){
+      const tpDist = Math.abs(d.tp - entryV);
+      const tpPct  = (tpDist/entryV*100).toFixed(2);
+      $('vol-tp').textContent=`$${fmt(d.tp)} (+${tpPct}%)`;
+    }
+    if(d.sl!=null){
+      const slDist = Math.abs(d.sl - entryV);
+      const slPct  = (slDist/entryV*100).toFixed(2);
+      $('vol-sl').textContent=`$${fmt(d.sl)} (-${slPct}%)`;
+    }
+  } else {
+    $('vol-entry').textContent='--';
+    $('vol-tp').textContent='--';
+    $('vol-sl').textContent='--';
+  }
   // show signal in the "no open trade" placeholder if visible
   const ns=$('vol-no-sig');
-  if(ns) ns.textContent=sig;
+  if(ns) ns.textContent=sig==='HOLD'?`HOLD [${regime}]`:sig;
 }
 
-// draw vol_smooth / avg_peak / avg_low as markers on the main chart
+// draw trend EMA + signal markers on the main chart
 let _volLineSeries=[], _volChartMarkers=[];
 function drawVolOverlay(d){
   if(!chartReady)return;
@@ -964,7 +996,18 @@ function drawVolOverlay(d){
 
   const {series={},signals_history=[]}=d;
 
-  // Plot signals as chart markers
+  // Plot trend EMA line on price chart
+  const trendPts=(series.trend_ema||[]).filter(p=>p.value!=null);
+  if(trendPts.length){
+    const trendLine=mainChart.addLineSeries({
+      color:'#d29922', lineWidth:1, lineStyle:2,   // dashed amber
+      priceLineVisible:false, lastValueVisible:false, title:'EMA50',
+    });
+    trendLine.setData(trendPts.map(p=>({time:p.time,value:p.value})));
+    _volLineSeries.push(trendLine);
+  }
+
+  // Plot BUY/SELL signal arrows as chart markers
   _volChartMarkers=signals_history.slice(-50).map(s=>({
     time:s.ts,
     position:s.action==='BUY'?'belowBar':'aboveBar',

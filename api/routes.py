@@ -25,12 +25,13 @@ class PineRequest(BaseModel):
 
 class VolDerivRequest(BaseModel):
     tf:            str   = "15m"
-    smooth_period: int   = 14
+    smooth_period: int   = 10
     use_ema:       bool  = True
-    peak_lookback: int   = 20
-    avg_period:    int   = 10
-    tp_pips:       float = 7.5
-    sl_pips:       float = 35.0
+    peak_lookback: int   = 14
+    avg_period:    int   = 7
+    trend_period:  int   = 50
+    tp_pct:        float = 0.40   # take-profit % of entry
+    sl_pct:        float = 0.15   # stop-loss   % of entry
 
 
 def attach_routes(app, store):
@@ -88,8 +89,9 @@ def attach_routes(app, store):
             use_ema=req.use_ema,
             peak_lookback=req.peak_lookback,
             avg_period=req.avg_period,
-            tp_pips=req.tp_pips,
-            sl_pips=req.sl_pips,
+            trend_period=req.trend_period,
+            tp_pct=req.tp_pct,
+            sl_pct=req.sl_pct,
         )
 
     @app.post("/api/pine/execute")

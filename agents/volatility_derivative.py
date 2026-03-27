@@ -1,20 +1,27 @@
 """
-Volatility Derivative Agent
-────────────────────────────
-Uses the mathematical first-derivative (Δprice per bar) to measure
-raw price velocity, then:
+Volatility Derivative Agent — v2
+──────────────────────────────────
+Strategy: Volatility Expansion + Direction + Trend Confirmation
 
-  1. volatility  = |derivative|  — magnitude of each bar's move
-  2. vol_smooth  = EMA/SMA(volatility, smooth_period)
-  3. peaks       = rolling_max(vol_smooth, peak_lookback)
-     lows        = rolling_min(vol_smooth, peak_lookback)
-  4. avg_peak    = EMA/SMA(peaks, avg_period)
-     avg_low     = EMA/SMA(lows,  avg_period)
-  5. BUY  — vol_smooth crosses ABOVE avg_peak  (volatility expanding past its own peak avg)
-     SELL — vol_smooth crosses BELOW avg_low   (volatility collapsing below its own low avg)
+Signal logic (all conditions must hold simultaneously):
 
-TP: 5–10 USD (default 7.5)  |  SL: 30–40 USD (default 35)
-For BTC/USDT, 1 "pip" = $1 USD.
+  BUY  ─ vol_smooth crosses ABOVE avg_peak   (expansion breakout)
+          AND  Δclose > 0                     (price moving UP this bar)
+          AND  close  > trend_ema             (confirmed uptrend)
+
+  SELL ─ vol_smooth crosses ABOVE avg_peak   (expansion breakout)
+          AND  Δclose < 0                     (price moving DOWN this bar)
+          AND  close  < trend_ema             (confirmed downtrend)
+
+  HOLD ─ everything else (including low-vol compression zone)
+
+Volatility is NORMALISED (% move per bar) so $100 at $30k ≠ $100 at $70k.
+TP / SL are expressed as % of entry price for the same reason.
+
+Regimes (informational, not entry triggers):
+  expansion   ─ vol_smooth > avg_peak  (high vol, entries allowed)
+  compression ─ vol_smooth < avg_low   (low vol, watch only — no trading)
+  neutral     ─ between the two bands
 """
 from __future__ import annotations
 
@@ -22,13 +29,13 @@ import numpy as np
 import pandas as pd
 
 
-# ─── Internal TA helpers (self-contained, no circular imports) ────────────────
+# ─── Internal TA helpers ──────────────────────────────────────────────────────
 
 def _ema(src: np.ndarray, length: int) -> np.ndarray:
-    n = len(src)
+    n   = len(src)
     out = np.full(n, np.nan)
-    k = 2.0 / (length + 1)
-    mask = ~np.isnan(src)
+    k   = 2.0 / (length + 1)
+    mask  = ~np.isnan(src)
     first = int(np.argmax(mask)) if mask.any() else n
     if n - first < length:
         return out
@@ -39,7 +46,7 @@ def _ema(src: np.ndarray, length: int) -> np.ndarray:
 
 
 def _sma(src: np.ndarray, length: int) -> np.ndarray:
-    n = len(src)
+    n   = len(src)
     out = np.full(n, np.nan)
     for i in range(length - 1, n):
         out[i] = float(np.nanmean(src[i - length + 1: i + 1]))
@@ -47,7 +54,7 @@ def _sma(src: np.ndarray, length: int) -> np.ndarray:
 
 
 def _rolling_max(src: np.ndarray, length: int) -> np.ndarray:
-    n = len(src)
+    n   = len(src)
     out = np.full(n, np.nan)
     for i in range(length - 1, n):
         window = src[i - length + 1: i + 1]
@@ -57,7 +64,7 @@ def _rolling_max(src: np.ndarray, length: int) -> np.ndarray:
 
 
 def _rolling_min(src: np.ndarray, length: int) -> np.ndarray:
-    n = len(src)
+    n   = len(src)
     out = np.full(n, np.nan)
     for i in range(length - 1, n):
         window = src[i - length + 1: i + 1]
@@ -69,123 +76,157 @@ def _rolling_min(src: np.ndarray, length: int) -> np.ndarray:
 # ─── Public API ───────────────────────────────────────────────────────────────
 
 def analyse(
-    df: pd.DataFrame,
-    smooth_period: int = 10,
-    use_ema: bool = True,
-    peak_lookback: int = 14,
-    avg_period: int = 7,
-    tp_pips: float = 300.0,
-    sl_pips: float = 120.0,
+    df:            pd.DataFrame,
+    smooth_period: int   = 10,
+    use_ema:       bool  = True,
+    peak_lookback: int   = 14,
+    avg_period:    int   = 7,
+    trend_period:  int   = 50,   # EMA for trend filter
+    tp_pct:        float = 0.40, # take-profit as % of entry (0.40 % ≈ $280 at $70k)
+    sl_pct:        float = 0.15, # stop-loss   as % of entry (0.15 % ≈ $105 at $70k)
+    # Legacy aliases kept so existing API calls don't break
+    tp_pips:       float = 0.0,
+    sl_pips:       float = 0.0,
 ) -> dict:
     """
     Run the volatility-derivative strategy against an OHLCV DataFrame.
 
-    Parameters
-    ----------
-    df            : OHLCV DataFrame with DatetimeIndex
-    smooth_period : EMA/SMA period applied to the |derivative| volatility
-    use_ema       : True → use EMA, False → use SMA
-    peak_lookback : rolling window length to locate peaks and lows
-    avg_period    : window to average those peaks / lows
-    tp_pips       : take-profit distance in USD (recommended 5–10)
-    sl_pips       : stop-loss distance in USD  (recommended 30–40)
-
-    Returns
-    -------
-    {
-      signal, entry, tp, sl,
-      params,
-      signals_history: [...last 50 crossover signals...],
-      series: { derivative, volatility, vol_smooth, avg_peak, avg_low }
-    }
+    All five structural fixes applied:
+      1. Direction filter  — BUY/SELL only on expansion WITH Δclose direction
+      2. Kill low-vol SELL — compression zone is watch-only
+      3. Trend filter      — EMA(trend_period) gate
+      4. Normalised vol    — % move per bar, not raw $
+      5. Regime tagging    — expansion / compression / neutral
     """
+    # Legacy parameter shim: if caller still passes tp_pips/sl_pips as non-zero,
+    # convert them to %-based equivalents using the last close price.
     if df.empty:
         return {"error": "No candle data"}
 
-    close = df["close"].values.astype(float)
+    close      = df["close"].values.astype(float)
     timestamps = [int(pd.Timestamp(t).timestamp()) for t in df.index]
-    n = len(close)
+    n          = len(close)
+
+    if tp_pips and not tp_pct:
+        tp_pct = tp_pips / close[-1] * 100
+    if sl_pips and not sl_pct:
+        sl_pct = sl_pips / close[-1] * 100
 
     smooth = _ema if use_ema else _sma
 
-    # ── Step 1: first derivative of close (Δprice per bar) ──────────────────
+    # ── Fix 1 & 4: first derivative + NORMALISED volatility ─────────────────
+    # raw Δclose (signed — direction preserved for Fix 1)
     derivative = np.full(n, np.nan)
-    derivative[1:] = np.diff(close)          # close[i] - close[i-1]
+    derivative[1:] = np.diff(close)
 
-    # ── Step 2: volatility = |derivative| ───────────────────────────────────
-    volatility = np.abs(derivative)
+    # normalised % magnitude  (Fix 4: $100 at $30k ≠ $100 at $70k)
+    norm_vol = np.full(n, np.nan)
+    norm_vol[1:] = np.abs(derivative[1:]) / close[:-1] * 100.0
 
-    # ── Step 3: smooth the volatility signal ────────────────────────────────
-    vol_smooth = smooth(volatility, smooth_period)
+    # ── Step 2: smooth the normalised volatility ──────────────────────────────
+    vol_smooth = smooth(norm_vol, smooth_period)
 
-    # ── Step 4: rolling peaks & lows of the smoothed signal ─────────────────
-    peaks = _rolling_max(vol_smooth, peak_lookback)
-    lows  = _rolling_min(vol_smooth, peak_lookback)
-
-    # ── Step 5: average those peaks / lows ──────────────────────────────────
+    # ── Step 3: rolling peaks & lows → averaged (regime bands) ───────────────
+    peaks    = _rolling_max(vol_smooth, peak_lookback)
+    lows     = _rolling_min(vol_smooth, peak_lookback)
     avg_peak = smooth(peaks, avg_period)
     avg_low  = smooth(lows,  avg_period)
 
-    # ── Step 6: crossover signals ────────────────────────────────────────────
+    # ── Fix 3: trend EMA ──────────────────────────────────────────────────────
+    trend_ema = _ema(close, trend_period)
+
+    # ── Fix 1, 2, 3, 5: signal generation ────────────────────────────────────
     signals_history: list[dict] = []
 
     for i in range(1, n):
-        vs_cur  = vol_smooth[i];    vs_prev  = vol_smooth[i - 1]
-        ap_cur  = avg_peak[i];      ap_prev  = avg_peak[i - 1]
-        al_cur  = avg_low[i];       al_prev  = avg_low[i - 1]
+        vs_cur  = vol_smooth[i];   vs_prev = vol_smooth[i - 1]
+        ap_cur  = avg_peak[i];     ap_prev = avg_peak[i - 1]
+        te      = trend_ema[i]
+        d       = derivative[i]    # signed price change this bar
+        price_i = float(close[i])
 
-        if any(np.isnan(v) for v in (vs_cur, vs_prev, ap_cur, ap_prev, al_cur, al_prev)):
+        # Skip if any required value is NaN
+        if any(np.isnan(v) for v in (vs_cur, vs_prev, ap_cur, ap_prev, te, d)):
             continue
 
-        entry_p = float(close[i])
+        # Fix 5: regime at this bar
+        if vs_cur > ap_cur:
+            regime_i = "expansion"
+        elif vs_cur < avg_low[i] and not np.isnan(avg_low[i]):
+            regime_i = "compression"
+        else:
+            regime_i = "neutral"
 
-        # Crossover: vol_smooth crosses ABOVE avg_peak → BUY
-        if vs_cur > ap_cur and vs_prev <= ap_prev:
-            signals_history.append({
-                "ts":     timestamps[i],
-                "action": "BUY",
-                "price":  entry_p,
-                "tp":     round(entry_p + tp_pips, 2),
-                "sl":     round(entry_p - sl_pips, 2),
-                "label":  "VOL_DERIV_BUY",
-            })
+        # Fix 1 & 2: only trade on EXPANSION crossover (crossover above avg_peak)
+        # Fix 3: direction must agree with trend
+        expansion_crossover = (vs_cur > ap_cur) and (vs_prev <= ap_prev)
+        if not expansion_crossover:
+            continue
 
-        # Crossunder: vol_smooth crosses BELOW avg_low → SELL
-        elif vs_cur < al_cur and vs_prev >= al_prev:
-            signals_history.append({
-                "ts":     timestamps[i],
-                "action": "SELL",
-                "price":  entry_p,
-                "tp":     round(entry_p - tp_pips, 2),
-                "sl":     round(entry_p + sl_pips, 2),
-                "label":  "VOL_DERIV_SELL",
-            })
+        tp_price = sl_price = None
 
-    # ── Step 7: current bar state ────────────────────────────────────────────
-    last = n - 1
-    vs_last = vol_smooth[last]
-    ap_last = avg_peak[last]
-    al_last = avg_low[last]
+        if d > 0 and price_i > te:
+            # BUY: volatility spiking UP, price above trend EMA
+            action   = "BUY"
+            tp_price = round(price_i * (1 + tp_pct / 100), 2)
+            sl_price = round(price_i * (1 - sl_pct / 100), 2)
 
-    current_signal = "HOLD"
+        elif d < 0 and price_i < te:
+            # SELL: volatility spiking DOWN, price below trend EMA
+            action   = "SELL"
+            tp_price = round(price_i * (1 - tp_pct / 100), 2)
+            sl_price = round(price_i * (1 + sl_pct / 100), 2)
+
+        else:
+            # Expansion crossover but against trend — skip
+            continue
+
+        signals_history.append({
+            "ts":     timestamps[i],
+            "action": action,
+            "price":  price_i,
+            "tp":     tp_price,
+            "sl":     sl_price,
+            "regime": regime_i,
+            "label":  f"VOL_{action}",
+        })
+
+    # ── Current bar state ─────────────────────────────────────────────────────
+    last       = n - 1
+    vs_last    = vol_smooth[last]
+    ap_last    = avg_peak[last]
+    al_last    = avg_low[last]
+    te_last    = trend_ema[last]
+    d_last     = derivative[last]
+
+    # Regime
     if not any(np.isnan(v) for v in (vs_last, ap_last, al_last)):
         if vs_last > ap_last:
-            current_signal = "BUY"
+            cur_regime = "expansion"
         elif vs_last < al_last:
-            current_signal = "SELL"
-
-    entry_price = float(close[last])
-    if current_signal == "BUY":
-        tp_price = round(entry_price + tp_pips, 2)
-        sl_price = round(entry_price - sl_pips, 2)
-    elif current_signal == "SELL":
-        tp_price = round(entry_price - tp_pips, 2)
-        sl_price = round(entry_price + sl_pips, 2)
+            cur_regime = "compression"
+        else:
+            cur_regime = "neutral"
     else:
-        tp_price = None
-        sl_price = None
+        cur_regime = "neutral"
 
-    # ── Build chart series ───────────────────────────────────────────────────
+    # Current signal (same logic as crossover detection but for live UI display)
+    entry_price   = float(close[last])
+    current_signal = "HOLD"
+    tp_price = sl_price = None
+
+    if not any(np.isnan(v) for v in (vs_last, ap_last, te_last, d_last)):
+        if cur_regime == "expansion":
+            if d_last > 0 and entry_price > te_last:
+                current_signal = "BUY"
+                tp_price = round(entry_price * (1 + tp_pct / 100), 2)
+                sl_price = round(entry_price * (1 - sl_pct / 100), 2)
+            elif d_last < 0 and entry_price < te_last:
+                current_signal = "SELL"
+                tp_price = round(entry_price * (1 - tp_pct / 100), 2)
+                sl_price = round(entry_price * (1 + sl_pct / 100), 2)
+
+    # ── Chart series ──────────────────────────────────────────────────────────
     def to_pts(arr: np.ndarray) -> list[dict]:
         return [
             {"time": timestamps[i], "value": round(float(arr[i]), 6)}
@@ -194,6 +235,7 @@ def analyse(
 
     return {
         "signal":          current_signal,
+        "regime":          cur_regime,
         "entry":           entry_price,
         "tp":              tp_price,
         "sl":              sl_price,
@@ -202,15 +244,17 @@ def analyse(
             "use_ema":       use_ema,
             "peak_lookback": peak_lookback,
             "avg_period":    avg_period,
-            "tp_pips":       tp_pips,
-            "sl_pips":       sl_pips,
+            "trend_period":  trend_period,
+            "tp_pct":        tp_pct,
+            "sl_pct":        sl_pct,
         },
         "signals_history": signals_history[-50:],
         "series": {
             "derivative": to_pts(derivative),
-            "volatility": to_pts(volatility),
+            "volatility": to_pts(norm_vol),
             "vol_smooth": to_pts(vol_smooth),
             "avg_peak":   to_pts(avg_peak),
             "avg_low":    to_pts(avg_low),
+            "trend_ema":  to_pts(trend_ema),
         },
     }
