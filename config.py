@@ -17,8 +17,8 @@ class Config:
     TF_TREND:     str = "4h"
 
     CANDLES_5M:  int = 500
-    CANDLES_15M: int = 500
-    CANDLES_4H:  int = 300
+    CANDLES_15M: int = 1000   # ~10 days for vol-derivative backtesting
+    CANDLES_4H:  int = 500    # ~83 days
 
 
 config = Config()

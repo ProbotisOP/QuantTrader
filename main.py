@@ -56,28 +56,41 @@ async def _paper_trading_loop():
 
             result  = analyse(df)
             signals = result.get("signals_history", [])
+            params  = result.get("params", {})
+            tp_pct  = params.get("tp_pct", 0.60)
+            sl_pct  = params.get("sl_pct", 0.25)
 
-            # 1. Feed the latest crossover signal (handles new crossovers)
+            def _make_tp_sl(action: str, entry: float):
+                """Calculate TP/SL from live price so entry reflects real fill."""
+                if action == "BUY":
+                    return (round(entry * (1 + tp_pct / 100), 2),
+                            round(entry * (1 - sl_pct / 100), 2))
+                return     (round(entry * (1 - tp_pct / 100), 2),
+                            round(entry * (1 + sl_pct / 100), 2))
+
+            # 1. New crossover detected — always enter at live market price,
+            #    NOT the historical bar-open price (which can be minutes stale).
             if signals:
                 s = signals[-1]
-                paper_trader.on_signal(
-                    signal=s["action"], price=s["price"],
-                    tp=s["tp"], sl=s["sl"], ts=s["ts"],
-                )
+                if s["ts"] > paper_trader._last_sig_ts:
+                    tp_live, sl_live = _make_tp_sl(s["action"], price)
+                    paper_trader.on_signal(
+                        signal=s["action"], price=price,
+                        tp=tp_live, sl=sl_live, ts=s["ts"],
+                    )
+                    logger.info(f"[paper] live entry {s['action']} @ {price:.2f}  "
+                                f"(crossover was at historical {s['price']:.2f})")
 
-            # 2. Gap-fill: if no open trade but signal is active, re-enter at
-            #    live price so a trade that closed (TP/SL) gets replaced while
-            #    the signal condition is still valid.
+            # 2. Gap-fill: if no open trade but signal still active (e.g. trade
+            #    closed by TP/SL while regime persists), re-enter at live price.
             cur_sig = result.get("signal", "HOLD")
             if cur_sig != "HOLD" and paper_trader.open_trade is None:
-                tp_price = result.get("tp")
-                sl_price = result.get("sl")
-                if tp_price and sl_price:
-                    paper_trader.on_signal(
-                        signal=cur_sig, price=price,
-                        tp=tp_price, sl=sl_price,
-                        ts=ts,   # fresh wall-clock ts always passes the guard
-                    )
+                tp_live, sl_live = _make_tp_sl(cur_sig, price)
+                paper_trader.on_signal(
+                    signal=cur_sig, price=price,
+                    tp=tp_live, sl=sl_live,
+                    ts=ts,   # fresh wall-clock ts always passes the guard
+                )
 
         except Exception as exc:
             logger.error(f"[paper] loop error: {exc}")

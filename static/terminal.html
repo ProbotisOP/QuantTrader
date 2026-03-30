@@ -262,12 +262,12 @@ header{
 
     <!-- Tab bar -->
     <div class="rp-tabs">
-      <button class="rp-tab active" id="tab-pine" onclick="switchRPTab('pine')">PINE SCRIPT</button>
-      <button class="rp-tab"        id="tab-vol"  onclick="switchRPTab('vol')">VOL STRATEGY</button>
+      <button class="rp-tab"        id="tab-pine" onclick="switchRPTab('pine')">PINE SCRIPT</button>
+      <button class="rp-tab active" id="tab-vol"  onclick="switchRPTab('vol')">VOL STRATEGY</button>
     </div>
 
     <!-- Pine Script tab -->
-    <div class="pine-panel" id="rp-pine">
+    <div class="pine-panel" id="rp-pine" style="display:none">
       <div class="pine-header">
         <span class="pine-header-title">⌘ PINE SCRIPT</span>
         <button class="pine-tf-btn active" id="ptf-5m"  onclick="setPineTF('5m')">5m</button>
@@ -298,7 +298,7 @@ header{
     </div>
 
     <!-- Vol Strategy tab -->
-    <div class="vol-panel" id="rp-vol" style="display:none">
+    <div class="vol-panel" id="rp-vol">
 
       <!-- Current signal -->
       <div class="vol-signal-bar">
@@ -343,7 +343,10 @@ header{
       <div id="vol-open-wrap"></div>
 
       <!-- Trade history -->
-      <div class="vol-section-hdr">TRADE HISTORY</div>
+      <div class="vol-section-hdr" style="display:flex;align-items:center;justify-content:space-between">
+        <span>TRADE HISTORY</span>
+        <button onclick="clearTradeHistory()" style="font-size:9px;padding:2px 7px;background:var(--surface3);color:#f85149;border:1px solid #f8514944;border-radius:3px;cursor:pointer;letter-spacing:.05em">CLEAR ALL</button>
+      </div>
       <div class="vol-trades-scroll">
         <div id="vol-trade-list"><div class="vol-no-trade">No trades yet</div></div>
       </div>
@@ -357,9 +360,9 @@ header{
         <span class="vol-param-label">TREND EMA</span>
         <input class="vol-param-input" id="vp-trend"  type="number" value="50" min="10" max="200">
         <span class="vol-param-label">TP%</span>
-        <input class="vol-param-input" id="vp-tp"     type="number" value="0.40" min="0.05" max="5" step="0.05">
+        <input class="vol-param-input" id="vp-tp"     type="number" value="0.60" min="0.05" max="5" step="0.05">
         <span class="vol-param-label">SL%</span>
-        <input class="vol-param-input" id="vp-sl"     type="number" value="0.15" min="0.05" max="5" step="0.05">
+        <input class="vol-param-input" id="vp-sl"     type="number" value="0.25" min="0.05" max="5" step="0.05">
         <button class="vol-apply-btn" onclick="applyVolParams()">APPLY</button>
         <button class="vol-apply-btn" style="background:var(--surface3);color:var(--muted);border:1px solid var(--border2)" onclick="loadVolStatus()">↺</button>
       </div>
@@ -497,6 +500,7 @@ function renderCandles(){
   volSeries.setData(candles.map((c,i)=>({time:cd[i].time,value:+c.v,
     color:+c.c>=+c.o?'rgba(63,185,80,.5)':'rgba(248,81,73,.5)'})).sort((a,b)=>a.time-b.time));
   rsiSeries.setData(rsi.map((v,i)=>v==null?null:{time:cd[i]?.time,value:v}).filter(Boolean));
+
 
   const idx=cd.length-1;
   $('ci-e20').textContent=fmt(e20[idx]);$('ib-e20').textContent=fmt(e20[idx]);
@@ -811,7 +815,7 @@ function renderHeader(){
 setInterval(()=>loadCandles(currentTF),60_000);
 
 // ── Right-panel tab switching ─────────────────────────────────────────────────
-let _activeRPTab = 'pine';
+let _activeRPTab = 'vol';
 function switchRPTab(tab){
   _activeRPTab = tab;
   ['pine','vol'].forEach(t=>{
@@ -825,12 +829,20 @@ function switchRPTab(tab){
 // ── Vol Strategy ──────────────────────────────────────────────────────────────
 let _volMarkers=[], _liveOpenTrade=null, _volLastUpdated=0;
 
+let _lastTradeId = 0;
 async function loadVolStatus(){
   try{
     const r=await fetch('/api/paper/status');
     const d=await r.json();
     renderVolPanel(d);
     _volLastUpdated=Date.now();
+    // If a new trade just opened, immediately refresh chart markers so the
+    // signal arrow appears without waiting for the 30s poll.
+    const newId = d.open_trade?.id ?? (d.closed_trades?.[0]?.id ?? 0);
+    if(newId > _lastTradeId){
+      _lastTradeId = newId;
+      fetchVolAnalyse();   // redraw markers immediately
+    }
   }catch(e){console.warn('vol status',e);}
 }
 
@@ -897,6 +909,13 @@ function renderVolPanel(d){
           <span>Opened ${opened} &nbsp; <span id="vol-age" style="color:var(--muted)">--</span></span>
         </div>
         <span id="vol-live-pnl" class="vol-unrealized">$0.00</span>
+        <button onclick="closeOpenTrade()" title="Close at market price"
+          style="margin-left:auto;padding:3px 9px;font-size:9px;font-weight:700;letter-spacing:.06em;
+                 background:transparent;color:#f85149;border:1px solid #f8514966;border-radius:3px;
+                 cursor:pointer;white-space:nowrap"
+          onmouseover="this.style.background='#f8514922'" onmouseout="this.style.background='transparent'">
+          ✕ CLOSE
+        </button>
       </div>
       <div style="background:var(--surface3);border-radius:2px;height:4px;overflow:hidden">
         <div id="vol-progress-fill" style="height:100%;width:0%;transition:width .5s,background .3s"></div>
@@ -1007,9 +1026,9 @@ function drawVolOverlay(d){
     _volLineSeries.push(trendLine);
   }
 
-  // Plot BUY/SELL signal arrows as chart markers
+  // Plot BUY/SELL signal arrows at the EXPANSION bar (signal_ts), not the entry bar
   _volChartMarkers=signals_history.slice(-50).map(s=>({
-    time:s.ts,
+    time: s.signal_ts || s.ts,   // use expansion bar timestamp for visual accuracy
     position:s.action==='BUY'?'belowBar':'aboveBar',
     color:s.action==='BUY'?'#3fb950':'#f85149',
     shape:s.action==='BUY'?'arrowUp':'arrowDown',
@@ -1027,6 +1046,23 @@ function clearVolOverlay(){
 async function applyVolParams(){
   await fetchVolAnalyse();
   await loadVolStatus();
+}
+
+async function closeOpenTrade(){
+  try{
+    const r=await fetch('/api/paper/close',{method:'POST'});
+    const d=await r.json();
+    if(d.error){console.warn('close failed',d.error);return;}
+    await loadVolStatus();
+  }catch(e){console.warn('close trade failed',e);}
+}
+
+async function clearTradeHistory(){
+  if(!confirm('Clear all trade history?')) return;
+  try{
+    await fetch('/api/paper/reset',{method:'POST'});
+    await loadVolStatus();
+  }catch(e){console.warn('reset failed',e);}
 }
 
 // Poll every 10s when vol tab active (matches server TP/SL check interval)

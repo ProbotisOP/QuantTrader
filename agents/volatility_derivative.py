@@ -82,8 +82,8 @@ def analyse(
     peak_lookback: int   = 14,
     avg_period:    int   = 7,
     trend_period:  int   = 50,   # EMA for trend filter
-    tp_pct:        float = 0.40, # take-profit as % of entry (0.40 % ≈ $280 at $70k)
-    sl_pct:        float = 0.15, # stop-loss   as % of entry (0.15 % ≈ $105 at $70k)
+    tp_pct:        float = 0.60, # take-profit as % of entry (0.60% ≈ 2× ATR — backtested optimal)
+    sl_pct:        float = 0.25, # stop-loss   as % of entry (0.25% ≈ 0.8× ATR — backtested optimal)
     # Legacy aliases kept so existing API calls don't break
     tp_pips:       float = 0.0,
     sl_pips:       float = 0.0,
@@ -104,6 +104,7 @@ def analyse(
         return {"error": "No candle data"}
 
     close      = df["close"].values.astype(float)
+    open_      = df["open"].values.astype(float)
     timestamps = [int(pd.Timestamp(t).timestamp()) for t in df.index]
     n          = len(close)
 
@@ -163,32 +164,42 @@ def analyse(
         if not expansion_crossover:
             continue
 
+        # Entry timing: use next bar's open (realistic execution after signal bar closes).
+        # For the last bar there is no next-open yet — use current close as approximation.
+        if i + 1 < n:
+            entry_p = float(open_[i + 1])
+            entry_ts = timestamps[i + 1]
+        else:
+            entry_p  = price_i
+            entry_ts = timestamps[i]
+
         tp_price = sl_price = None
 
         if d > 0 and price_i > te:
-            # BUY: volatility spiking UP, price above trend EMA
+            # BUY: volatility spiking UP, price above trend EMA → momentum up
             action   = "BUY"
-            tp_price = round(price_i * (1 + tp_pct / 100), 2)
-            sl_price = round(price_i * (1 - sl_pct / 100), 2)
+            tp_price = round(entry_p * (1 + tp_pct / 100), 2)
+            sl_price = round(entry_p * (1 - sl_pct / 100), 2)
 
         elif d < 0 and price_i < te:
-            # SELL: volatility spiking DOWN, price below trend EMA
+            # SELL: volatility spiking DOWN, price below trend EMA → momentum down
             action   = "SELL"
-            tp_price = round(price_i * (1 - tp_pct / 100), 2)
-            sl_price = round(price_i * (1 + sl_pct / 100), 2)
+            tp_price = round(entry_p * (1 - tp_pct / 100), 2)
+            sl_price = round(entry_p * (1 + sl_pct / 100), 2)
 
         else:
             # Expansion crossover but against trend — skip
             continue
 
         signals_history.append({
-            "ts":     timestamps[i],
-            "action": action,
-            "price":  price_i,
-            "tp":     tp_price,
-            "sl":     sl_price,
-            "regime": regime_i,
-            "label":  f"VOL_{action}",
+            "ts":        entry_ts,       # entry bar timestamp (next open)
+            "signal_ts": timestamps[i],  # expansion bar timestamp (for chart marker)
+            "action":    action,
+            "price":     entry_p,
+            "tp":        tp_price,
+            "sl":        sl_price,
+            "regime":    regime_i,
+            "label":     f"VOL_{action}",
         })
 
     # ── Current bar state ─────────────────────────────────────────────────────

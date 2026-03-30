@@ -30,8 +30,8 @@ class VolDerivRequest(BaseModel):
     peak_lookback: int   = 14
     avg_period:    int   = 7
     trend_period:  int   = 50
-    tp_pct:        float = 0.40   # take-profit % of entry
-    sl_pct:        float = 0.15   # stop-loss   % of entry
+    tp_pct:        float = 0.60   # take-profit % of entry
+    sl_pct:        float = 0.25   # stop-loss   % of entry
 
 
 def attach_routes(app, store):
@@ -75,6 +75,23 @@ def attach_routes(app, store):
     async def paper_status():
         from agents.paper_trader import paper_trader
         return paper_trader.get_status(current_price=store.get_price())
+
+    @app.post("/api/paper/close")
+    async def paper_close():
+        from agents.paper_trader import paper_trader
+        price = store.get_price()
+        if price <= 0:
+            return JSONResponse({"error": "No live price"}, status_code=503)
+        closed = paper_trader.close_now(price)
+        if not closed:
+            return JSONResponse({"error": "No open trade"}, status_code=400)
+        return {"ok": True, "trade": closed, "closed_at": price}
+
+    @app.post("/api/paper/reset")
+    async def paper_reset():
+        from agents.paper_trader import paper_trader
+        paper_trader.reset()
+        return {"ok": True, "message": "Trade history cleared"}
 
     @app.post("/api/volatility/analyse")
     async def vol_derive_analyse(req: VolDerivRequest):

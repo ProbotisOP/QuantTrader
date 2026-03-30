@@ -133,6 +133,27 @@ class PaperTrader:
             },
         }
 
+    # ── Manual close ───────────────────────────────────────────────────────────
+    def close_now(self, price: float, ts: int = 0) -> dict | None:
+        """Force-close the open trade at the given price. Returns the closed trade dict."""
+        t = self.open_trade
+        if not t or t.status != "OPEN":
+            return None
+        ts = ts or int(time.time())
+        pnl_if_closed = price - t.entry if t.direction == "BUY" else t.entry - price
+        outcome = "WIN" if pnl_if_closed > 0 else "LOSS"
+        self._close(t, price, ts, outcome)
+        return self._to_dict(t)
+
+    # ── Reset ──────────────────────────────────────────────────────────────────
+    def reset(self) -> None:
+        """Clear all trades and reset state to factory-fresh."""
+        self.open_trade    = None
+        self.closed_trades = []
+        self._next_id      = 1
+        self._last_sig_ts  = 0
+        logger.info("[PAPER] Reset — all trade history cleared")
+
     # ── Internals ──────────────────────────────────────────────────────────────
     def _close(self, t: Trade, close_price: float, ts: int, outcome: str) -> None:
         t.close_price = close_price
