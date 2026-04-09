@@ -93,6 +93,29 @@ def attach_routes(app, store):
         paper_trader.reset()
         return {"ok": True, "message": "Trade history cleared"}
 
+    @app.get("/api/telegram/status")
+    async def telegram_status():
+        import os
+        from agents.telegram_notifier import _token, _chat_id
+        tok = _token(); cid = _chat_id()
+        return {
+            "token_set":  bool(tok),
+            "chat_id":    cid or None,
+            "ready":      bool(tok and cid),
+        }
+
+    @app.post("/api/telegram/test")
+    async def telegram_test():
+        from agents.telegram_notifier import _send_text, _token, _chat_id
+        if not _token() or not _chat_id():
+            return JSONResponse({"ok": False, "error": "token or chat_id missing"}, status_code=400)
+        ok = await _send_text(
+            "🤖 <b>BTC Terminal — Test Message</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "✅ Telegram notifications are working!"
+        )
+        return {"ok": ok}
+
     @app.post("/api/volatility/analyse")
     async def vol_derive_analyse(req: VolDerivRequest):
         tf = req.tf if req.tf in {"5m", "15m", "4h"} else "15m"
