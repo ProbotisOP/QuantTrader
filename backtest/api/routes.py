@@ -267,6 +267,41 @@ def attach_backtest_routes(app, store) -> None:
             "ts":         int(time.time() * 1000),
         }
 
+    # ── Monte Carlo ────────────────────────────────────────────────────────────
+
+    class MCRequest(BaseModel):
+        n_sims:          int   = 10_000
+        fat_tail_alpha:  float = 2.5    # Pareto shape — lower = fatter tail
+        fat_tail_scale:  float = 0.05   # extra-slippage as fraction of SL size
+        ruin_threshold:  float = 0.30   # drawdown % that counts as "ruin"
+        tp_pct:          float = 0.60
+        sl_pct:          float = 0.25
+
+    @app.post("/api/backtest/montecarlo")
+    async def run_montecarlo(req: MCRequest):
+        if _last_result is None:
+            return JSONResponse({"error": "Run a backtest first"}, status_code=400)
+
+        trades = _last_result.trades
+        if len(trades) < 5:
+            return JSONResponse({"error": f"Need ≥ 5 closed trades, got {len(trades)}"}, status_code=400)
+
+        from agents.monte_carlo_engine import run as mc_run
+        mc = await asyncio.get_event_loop().run_in_executor(
+            None,
+            lambda: mc_run(
+                trades           = trades,
+                initial_capital  = _last_result.config.initial_capital,
+                n_sims           = req.n_sims,
+                tp_pct           = req.tp_pct,
+                sl_pct           = req.sl_pct,
+                ruin_threshold   = req.ruin_threshold,
+                fat_tail_alpha   = req.fat_tail_alpha,
+                fat_tail_scale   = req.fat_tail_scale,
+            )
+        )
+        return mc.to_dict()
+
     @app.get("/api/backtest/data_sources")
     async def data_sources():
         return {

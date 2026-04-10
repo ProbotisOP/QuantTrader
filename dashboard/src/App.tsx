@@ -8,8 +8,9 @@ import { DrawdownChart }   from './components/DrawdownChart';
 import { TradeLog }        from './components/TradeLog';
 import { ReplayControls }  from './components/ReplayControls';
 import { ProgressLoader }  from './components/ProgressLoader';
+import { MonteCarloPanel } from './components/MonteCarloPanel';
 
-type ResultTab = 'overview' | 'candles' | 'trades' | 'replay';
+type ResultTab = 'overview' | 'candles' | 'trades' | 'replay' | 'montecarlo';
 
 export default function App() {
   const { result, loading, progress, error, replayCandles, replayEquity, replayTrades, replaySignals, replayState } = useBacktestStore();
@@ -79,7 +80,8 @@ export default function App() {
                 <TabBtn id="overview" label="Overview" />
                 <TabBtn id="candles"  label="Chart" />
                 <TabBtn id="trades"   label={`Trades (${result.trades.length})`} />
-                <TabBtn id="replay"   label="Replay" />
+                <TabBtn id="replay"      label="Replay" />
+                <TabBtn id="montecarlo" label="🎲 Monte Carlo" />
               </div>
 
               {tab === 'overview' && (
@@ -141,6 +143,14 @@ export default function App() {
                 <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 8, padding: 16 }}>
                   <TradeLog trades={result.trades} />
                 </div>
+              )}
+
+              {tab === 'montecarlo' && (
+                <MonteCarloPanel
+                  initialCapital={result.config.initial_capital}
+                  trades={result.trades}
+                  nTrades={result.trades.length}
+                />
               )}
 
               {tab === 'replay' && (
