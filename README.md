@@ -96,13 +96,30 @@ No Binance API key needed for public market data. Drop a `.env` later if you ext
 
 ### Docker
 
+#### Run from Docker Hub (no build)
+
+After the image is published, pull and run the container directly:
+
+```bash
+docker pull probotisop/quanttrader:latest
+docker run -d --name quanttrader -p 8080:8080 probotisop/quanttrader:latest
+```
+
+Or with Compose:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d
+```
+
+**→** Terminal at **[http://localhost:8080](http://localhost:8080)**, backtest UI at **[http://localhost:8080/backtest/](http://localhost:8080/backtest/)**.
+
+#### Build locally
+
 Builds the React backtest dashboard and runs the FastAPI server in one container.
 
 ```bash
 docker compose up --build
 ```
-
-**→** Same URLs: terminal at **[http://localhost:8080](http://localhost:8080)**, backtest UI at **[http://localhost:8080/backtest/](http://localhost:8080/backtest/)**.
 
 Optional Telegram alerts: copy `.env.example` to `.env` and set `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`.
 
@@ -110,6 +127,16 @@ Optional Telegram alerts: copy `.env.example` to `.env` and set `TELEGRAM_BOT_TO
 cp .env.example .env   # Windows: copy .env.example .env
 docker compose up --build -d
 ```
+
+#### Publish to Docker Hub
+
+1. Create a [Docker Hub](https://hub.docker.com/) account and access token.
+2. In this GitHub repo, add secrets:
+   - `DOCKERHUB_USERNAME` — your Docker Hub username
+   - `DOCKERHUB_TOKEN` — a Docker Hub access token (not your password)
+3. Merge to `main` or run the **Publish Docker image** workflow manually from the Actions tab.
+
+The workflow pushes `DOCKERHUB_USERNAME/quanttrader:latest` on every push to `main`, and versioned tags on git tags like `v1.0.0`.
 
 ---
 

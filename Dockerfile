@@ -13,6 +13,11 @@ RUN npm run build
 # ── Stage 2: Python runtime ───────────────────────────────────────────────────
 FROM python:3.11-slim AS runtime
 
+LABEL org.opencontainers.image.title="QuantTrader" \
+      org.opencontainers.image.description="Live BTC/USDT trading terminal with paper trading and backtesting" \
+      org.opencontainers.image.source="https://github.com/ProbotisOP/QuantTrader" \
+      org.opencontainers.image.licenses="MIT"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
