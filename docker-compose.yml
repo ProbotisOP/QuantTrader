@@ -1,0 +1,18 @@
+services:
+  quanttrader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: quanttrader
+    ports:
+      - "8080:8080"
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/status')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s

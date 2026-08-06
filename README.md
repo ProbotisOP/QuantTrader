@@ -94,6 +94,23 @@ python main.py
 
 No Binance API key needed for public market data. Drop a `.env` later if you extend config — `python-dotenv` is already in the stack.
 
+### Docker
+
+Builds the React backtest dashboard and runs the FastAPI server in one container.
+
+```bash
+docker compose up --build
+```
+
+**→** Same URLs: terminal at **[http://localhost:8080](http://localhost:8080)**, backtest UI at **[http://localhost:8080/backtest/](http://localhost:8080/backtest/)**.
+
+Optional Telegram alerts: copy `.env.example` to `.env` and set `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`.
+
+```bash
+cp .env.example .env   # Windows: copy .env.example .env
+docker compose up --build -d
+```
+
 ---
 
 ## Repo map
