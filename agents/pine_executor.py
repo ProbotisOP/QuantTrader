@@ -22,6 +22,13 @@ import numpy as np
 import pandas as pd
 from types import SimpleNamespace
 
+from agents.pine_sandbox import (
+    MAX_ARRAY_ELEMENTS,
+    PineSecurityError,
+    PineTimeout,
+    run_restricted,
+)
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TA helpers
@@ -113,6 +120,30 @@ def _atr(high, low, close, length: int = 14) -> np.ndarray:
         tr[i] = max(high[i]-low[i], abs(high[i]-close[i-1]), abs(low[i]-close[i-1]))
     return _ema(tr, length)
 
+def _rma(src, length: int) -> np.ndarray:
+    """Wilder's moving average (ta.rma) — the smoothing behind RSI and ATR."""
+    src = np.asarray(src, float); n = len(src); out = np.full(n, np.nan)
+    if length <= 0 or n < length:
+        return out
+    out[length - 1] = np.nanmean(src[:length])
+    a = 1.0 / length
+    for i in range(length, n):
+        out[i] = a * src[i] + (1 - a) * out[i - 1]
+    return out
+
+def _swma(src) -> np.ndarray:
+    """ta.swma — fixed symmetric 4-bar weighting."""
+    src = np.asarray(src, float); n = len(src); out = np.full(n, np.nan)
+    for i in range(3, n):
+        out[i] = (src[i-3] + 2*src[i-2] + 2*src[i-1] + src[i]) / 6.0
+    return out
+
+def _median(src, length: int) -> np.ndarray:
+    src = np.asarray(src, float); n = len(src); out = np.full(n, np.nan)
+    for i in range(length - 1, n):
+        out[i] = np.nanmedian(src[i-length+1:i+1])
+    return out
+
 def _tr_arr(high, low, close) -> np.ndarray:
     high, low, close = (np.asarray(x, float) for x in (high, low, close))
     n = len(close); tr = np.full(n, np.nan)
@@ -158,15 +189,81 @@ def _vwap(high, low, close, volume) -> np.ndarray:
     cv = np.cumsum(np.asarray(volume,float))
     return np.where(cv > 0, np.cumsum(tp * np.asarray(volume,float)) / cv, np.nan)
 
+class _Series(np.ndarray):
+    """
+    A series that also tolerates being called.
+
+    ``tr`` and ``vwap`` are bare series in Pine but exist in call form too —
+    ``tr(true)``, ``vwap(hlc3)`` — and v4 scripts use both spellings. A bare name
+    cannot be rewritten safely (it may be the script's own variable), so the value
+    itself accepts a call and ignores the arguments. Build one with
+    ``arr.view(_Series)``.
+    """
+
+    def __call__(self, *_a, **_kw):
+        return self
+
+
+def _where(cond, yes, no):
+    """
+    ``np.where`` that tolerates Pine's mixed branch types.
+
+    ``up ? color.green : na`` pairs a string with a float NaN, a pair numpy
+    refuses to promote (DTypePromotionError) — but it is ordinary Pine, so fall
+    back to an object array instead of failing the whole script.
+    """
+    try:
+        return np.where(cond, yes, no)
+    except Exception:
+        c = np.asarray(cond)
+        y = np.asarray(yes, dtype=object)
+        n_ = np.asarray(no, dtype=object)
+        shape = np.broadcast_shapes(c.shape, y.shape, n_.shape)
+        return np.where(np.broadcast_to(c, shape),
+                        np.broadcast_to(y, shape),
+                        np.broadcast_to(n_, shape))
+
+
+def _pair(a, b):
+    """
+    Two equal-length series from any mix of series and scalars.
+
+    ``ta.crossover(rsi, 30)`` is as common as crossing two series, and a scalar
+    used to arrive here as a 0-d array that could not be sliced (IndexError).
+    """
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    if a.ndim == 0 and b.ndim == 0:
+        return np.atleast_1d(a), np.atleast_1d(b)
+    if a.ndim == 0:
+        return np.full(b.shape, float(a)), b
+    if b.ndim == 0:
+        return a, np.full(a.shape, float(b))
+    return a, b
+
 def _crossover(a, b) -> np.ndarray:
-    a, b = np.asarray(a,float), np.asarray(b,float)
+    a, b = _pair(a, b)
     out = np.zeros(len(a), dtype=bool)
     out[1:] = (a[1:] > b[1:]) & (a[:-1] <= b[:-1]); return out
 
 def _crossunder(a, b) -> np.ndarray:
-    a, b = np.asarray(a,float), np.asarray(b,float)
+    a, b = _pair(a, b)
     out = np.zeros(len(a), dtype=bool)
     out[1:] = (a[1:] < b[1:]) & (a[:-1] >= b[:-1]); return out
+
+def _cross(a, b) -> np.ndarray:
+    """ta.cross — either direction."""
+    return _crossover(a, b) | _crossunder(a, b)
+
+def _vwma(src, volume, length: int) -> np.ndarray:
+    src, volume = np.asarray(src, float), np.asarray(volume, float)
+    vol_ma = _sma(volume, length)
+    return np.where(vol_ma > 0, _sma(src * volume, length) / vol_ma, np.nan)
+
+def _wpr(high, low, close, length: int = 14) -> np.ndarray:
+    """Williams %R (ta.wpr) — 0 at the top of the range, -100 at the bottom."""
+    hh, ll = _highest(high, length), _lowest(low, length)
+    rng = hh - ll
+    return np.where(rng > 0, (np.asarray(close, float) - hh) / rng * 100.0, np.nan)
 
 def _highest(src, length: int) -> np.ndarray:
     src = np.asarray(src, float); n = len(src); out = np.full(n, np.nan)
@@ -346,41 +443,101 @@ def _gaussian_std(src, length: int) -> np.ndarray:
 # Ternary  A ? B : C  →  np.where(A, B, C)
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _mask_strings(expr: str) -> str:
+    """``expr`` with string bodies blanked out, for scanning delimiters only."""
+    out = list(expr); quote = None
+    for i, ch in enumerate(expr):
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            else:
+                out[i] = ' '
+        elif ch in '"\'':
+            quote = ch
+    return ''.join(out)
+
+
+def _is_comparison_eq(scan: str, j: int) -> bool:
+    """True when the ``=`` at ``j`` belongs to ==, !=, <= or >=."""
+    return (j > 0 and scan[j-1] in '=!<>') or (j + 1 < len(scan) and scan[j+1] == '=')
+
+
 def _convert_ternary(expr: str) -> str:
-    """Recursively convert Pine ternary A ? B : C → np.where(A, B, C)."""
-    if '?' not in expr:
-        return expr
-    pd = q_pos = -1
-    for i, ch in enumerate(expr):
-        if ch in '([{': pd += 1
-        elif ch in ')]}': pd -= 1
-        elif ch == '?' and pd < 0:   # pd starts at -1
-            q_pos = i; break
-    # restart with proper depth tracking
-    depth = 0; q_pos = -1
-    for i, ch in enumerate(expr):
-        if ch in '([{': depth += 1
-        elif ch in ')]}': depth -= 1
-        elif ch == '?' and depth == 0:
-            q_pos = i; break
-    if q_pos == -1:
-        return expr
-    depth = 0; tern_depth = 1; c_pos = -1
-    for i in range(q_pos + 1, len(expr)):
-        ch = expr[i]
-        if ch in '([{': depth += 1
-        elif ch in ')]}': depth -= 1
-        elif depth == 0:
-            if ch == '?': tern_depth += 1
-            elif ch == ':':
-                tern_depth -= 1
-                if tern_depth == 0: c_pos = i; break
-    if c_pos == -1:
-        return expr
-    cond      = _convert_ternary(expr[:q_pos].strip())
-    true_val  = _convert_ternary(expr[q_pos+1:c_pos].strip())
-    false_val = _convert_ternary(expr[c_pos+1:].strip())
-    return f'np.where({cond}, {true_val}, {false_val})'
+    """
+    Pine ``A ? B : C`` → ``np.where(A, B, C)``, at any bracket depth.
+
+    Pine puts ternaries inside call arguments as readily as on the right of an
+    assignment — ``plot(x ? 1 : 0)``, ``color = up ? color.green : color.red`` —
+    so this cannot look at depth 0 only, which is why those scripts used to fail
+    to compile at all. The deepest ``?`` is rewritten first and, among equals, the
+    last one; that yields Pine's right-associative reading of a chain like
+    ``a ? b : c ? d : e``.
+    """
+    for _ in range(64):                       # one ternary per pass, bounded
+        scan = _mask_strings(expr)
+        pos = depth = -1
+        d = 0
+        for i, ch in enumerate(scan):
+            if ch in '([{':
+                d += 1
+            elif ch in ')]}':
+                d -= 1
+            elif ch == '?' and d >= depth:
+                pos, depth = i, d
+        if pos == -1:
+            return expr
+
+        # the ':' that closes this '?' — the first one back at the same depth
+        d = 0; colon = -1
+        for i in range(pos + 1, len(scan)):
+            ch = scan[i]
+            if ch in '([{':
+                d += 1
+            elif ch in ')]}':
+                if d == 0:
+                    break
+                d -= 1
+            elif ch == ':' and d == 0:
+                colon = i; break
+        if colon == -1:
+            return expr
+
+        # left edge of the condition
+        d = 0; start = 0
+        for i in range(pos - 1, -1, -1):
+            ch = scan[i]
+            if ch in ')]}':
+                d += 1
+            elif ch in '([{':
+                if d == 0:
+                    start = i + 1; break
+                d -= 1
+            elif d == 0 and (ch == ',' or ch == ':' or ch == '?'
+                             or (ch == '=' and not _is_comparison_eq(scan, i))):
+                start = i + 1; break
+        else:
+            start = 0
+
+        # right edge of the false branch
+        d = 0; end = len(expr)
+        for i in range(colon + 1, len(scan)):
+            ch = scan[i]
+            if ch in '([{':
+                d += 1
+            elif ch in ')]}':
+                if d == 0:
+                    end = i; break
+                d -= 1
+            elif ch == ',' and d == 0:
+                end = i; break
+
+        cond  = expr[start:pos].strip()
+        yes   = expr[pos+1:colon].strip()
+        no    = expr[colon+1:end].strip()
+        if not (cond and yes and no):
+            return expr
+        expr = f'{expr[:start]}_where({cond}, {yes}, {no}){expr[end:]}'
+    return expr
 
 
 _TERNARY_LHS_RE = re.compile(r'^(\w[\w.]*\s*(?:\[.*?\]\s*)?=(?!=)\s*)(.*)', re.DOTALL)
@@ -406,7 +563,8 @@ _SUBS = [
     # header/declarations
     (r'^\s*//@version.*$',                   ''),
     (r'^\s*strategy\s*\([^)]*(?:\([^)]*\)[^)]*)*\).*$', ''),
-    (r'^\s*indicator\s*\([^)]*\).*$',        ''),
+    (r'^\s*indicator\s*\([^)]*(?:\([^)]*\)[^)]*)*\).*$', ''),
+    (r'^\s*study\s*\([^)]*(?:\([^)]*\)[^)]*)*\).*$', ''),   # v4 name for indicator()
     (r'^\s*library\s*\([^)]*\).*$',          ''),
     # comments
     (r'//.*',                                ''),
@@ -442,9 +600,15 @@ _SUBS = [
     # ta — with optional whitespace before (
     (r'ta\.crossover\s*\(',                 '_crossover('),
     (r'ta\.crossunder\s*\(',                '_crossunder('),
+    (r'ta\.cross\s*\(',                     '_cross('),
     (r'ta\.rsi\s*\(',                       '_rsi('),
     (r'ta\.ema\s*\(',                       '_ema('),
     (r'ta\.sma\s*\(',                       '_sma('),
+    (r'ta\.rma\s*\(',                       '_rma('),
+    (r'ta\.swma\s*\(',                      '_swma('),
+    (r'ta\.vwma\s*\(',                      '__vwma('),
+    (r'ta\.median\s*\(',                    '_median('),
+    (r'ta\.wpr\s*\(',                       '__wpr('),
     (r'ta\.wma\s*\(',                       '_wma('),
     (r'ta\.dema\s*\(',                      '_dema('),
     (r'ta\.tema\s*\(',                      '_tema('),
@@ -452,8 +616,13 @@ _SUBS = [
     (r'ta\.alma\s*\(',                      '_alma('),
     (r'ta\.linreg\s*\(',                    '_linreg('),
     (r'ta\.atr\s*\(',                       '__atr('),
-    (r'ta\.tr\b',                           '__tr'),
-    (r'ta\.vwap\b',                         '__vwap'),
+    # Both are plain series in Pine but may also be called — ta.tr(handle_na),
+    # ta.vwap(source). The call form is rewritten first so that the bare rule
+    # cannot turn an already-rewritten call into __tr()(...).
+    (r'ta\.tr\s*\(',                        '__tr('),
+    (r'ta\.tr\b',                           '__tr()'),
+    (r'ta\.vwap\s*\(',                      '__vwap('),
+    (r'ta\.vwap\b',                         '__vwap()'),
     (r'ta\.highest\s*\(',                   '_highest('),
     (r'ta\.lowest\s*\(',                    '_lowest('),
     (r'ta\.highestbars\s*\(',               '_highestbars('),
@@ -586,6 +755,10 @@ _SUBS = [
     # request.security → extract the expression argument
     (r'request\.security\s*\([^,]+,[^,]+,\s*([^,)]+)[^)]*\)', r'\1'),
     (r'request\.security_lower_tf\s*\([^)]*\)', 'close'),
+    # v4 wrote these without a namespace; the lookbehind keeps the bare rule off
+    # request.security(...), which the rule above has already handled.
+    (r'(?<![\w.])security\s*\([^,]+,[^,]+,\s*([^,)]+)[^)]*\)', r'\1'),
+    (r'(?<![\w.])iff\s*\(',                  '_where('),
     # input
     (r'\binput\.int\s*\(',              '__input_int('),
     (r'\binput\.float\s*\(',            '__input_float('),
@@ -608,6 +781,19 @@ _SUBS = [
     (r'\bxloc\.\w+\b',                  '"xloc"'),
     (r'\byloc\.\w+\b',                  '"yloc"'),
     (r'\blinestyle\.\w+\b',             '"linestyle"'),
+    (r'\bposition\.\w+\b',              '"position"'),
+    (r'\btext\.\w+\b',                  '"text"'),
+    (r'\bfont\.\w+\b',                  '"font"'),
+    (r'\bbarmerge\.\w+\b',              '"barmerge"'),
+    (r'\bsession\.\w+\b',               '"session"'),
+    (r'\bcurrency\.\w+\b',              '"USD"'),
+    (r'\bdayofweek\.\w+\b',             '1'),
+    (r'\b(?:adjustment|earnings|dividends|splits|alert)\.\w+\b', '"const"'),
+    # Style/type constants on the drawing, plot and input namespaces. Every call
+    # form on those namespaces has already been rewritten above, so a dotted name
+    # still standing here is a bare constant — label.style_label_down,
+    # plot.style_columns, input.resolution and friends.
+    (r'\b(?:label|line|box|table|polyline|plot|hline|input)\.\w+\b', '"const"'),
     # color
     (r'\bcolor\.red\b',                 '"#f85149"'),
     (r'\bcolor\.green\b',               '"#3fb950"'),
@@ -623,6 +809,7 @@ _SUBS = [
     (r'\bcolor\.new\s*\([^)]+\)',       '"rgba(255,255,255,0.5)"'),
     (r'\bcolor\.rgb\s*\([^)]+\)',       '"rgba(255,255,255,0.5)"'),
     (r'\bcolor\.from_gradient\s*\([^)]+\)', '"rgba(255,255,255,0.5)"'),
+    (r'\bcolor\.\w+\b',                 '"#58a6ff"'),   # any colour not named above
     # syminfo / timeframe
     (r'\bsyminfo\.ticker\b',            '"BTCUSDT"'),
     (r'\bsyminfo\.tickerid\b',          '"BINANCE:BTCUSDT"'),
@@ -649,11 +836,18 @@ _SUBS = [
     (r'\bna\s*\(',                      '__is_na('),
     (r'\btimestamp\s*\([^)]*\)',         '0'),
     (r'\bmethod\b\s+',                  ''),   # v6 method keyword
+    # Pine's ``open`` series collides with Python's file-opening builtin, and
+    # ``agents.pine_sandbox`` refuses that identifier outright. Renaming the
+    # series here keeps every script that reads the open price working while the
+    # name ``open`` stays unusable — see ``pine_sandbox.DENIED_NAMES``. Strings
+    # are already masked at this point, so only real identifiers are touched,
+    # and ``\b`` leaves ``opentrades`` and ``openInterest`` alone.
+    (r'\bopen\b',                       'open_'),
 ]
 
 # ── Compiled regex utilities ───────────────────────────────────────────────
 _BLOCK_RE      = re.compile(r'^(\s*(?:if|elif|else|for|while)\b.*)(?<!:)\s*$')
-_OFFSET_RE     = re.compile(r'(\w+)\[(\d+)\]')
+_OFFSET_RE     = re.compile(r'(\w+)\[\s*([^\[\]]+?)\s*\]')
 _ASSIGN_RE     = re.compile(r'^(\s*\w[\w.]*\s*(?:\[.*?\]\s*)?=(?!=)\s*)(.+)$')
 _FUNC_SINGLE_RE= re.compile(r'^(\s*)(\w+)\s*\(([^)]*)\)\s*=>\s*(\S.+)$')
 _FUNC_MULTI_RE = re.compile(r'^(\s*)(\w+)\s*\(([^)]*)\)\s*=>\s*$')
@@ -895,9 +1089,14 @@ def _pine_to_python(code: str) -> str:
     # 5. Convert switch statements
     body_lines = _convert_switch(body_lines)
 
-    # 6. series[n] → __lag(series, n)
-    body_lines = [_OFFSET_RE.sub(lambda m: f'__lag({m.group(1)}, {m.group(2)})', ln)
-                  for ln in body_lines]
+    # 6. series[n] → __lag(series, n). Function bodies get the same treatment:
+    #    a computed offset such as ``src[lag]`` almost always lives inside a
+    #    user-defined function, and those were extracted in step 3, so skipping
+    #    them left raw Python indexing that fails on a non-integer offset.
+    def _lag_line(ln: str) -> str:
+        return _OFFSET_RE.sub(lambda m: f'__lag({m.group(1)}, {m.group(2)})', ln)
+    body_lines = [_lag_line(ln) for ln in body_lines]
+    func_defs  = [_lag_line(ln) for ln in func_defs]
 
     # 7. Add ':' to if/elif/else/for/while lines missing it
     body_lines = [_BLOCK_RE.sub(lambda m: m.group(1) + ':', ln) for ln in body_lines]
@@ -915,7 +1114,15 @@ def _pine_to_python(code: str) -> str:
 # Execution sandbox
 # ══════════════════════════════════════════════════════════════════════════════
 
-def execute(code: str, df: pd.DataFrame) -> dict:
+def execute(code: str, df: pd.DataFrame, timeout_s: float | None = None) -> dict:
+    """
+    Transpile Pine and run it against ``df``, returning signals, plots and errors.
+
+    ``timeout_s`` is the wall-clock budget for the run; ``None`` uses
+    :data:`agents.pine_sandbox.DEFAULT_TIMEOUT_S`. Errors are returned in the
+    payload rather than raised, so a refused or timed-out program looks like a
+    failed one to the caller — which is what the terminal already renders.
+    """
     if df.empty:
         return {"signals": [], "plots": [], "errors": ["No candle data"]}
 
@@ -933,37 +1140,73 @@ def execute(code: str, df: pd.DataFrame) -> dict:
     _errors:  list = []
 
     # ── sandbox helpers ────────────────────────────────────────────────────
-    def __entry(label: str, direction: str = "long", when=None, **kw):
-        arr = np.asarray(when, dtype=bool) if when is not None else np.ones(n, bool)
-        for idx in np.where(arr)[0]:
+    def __mask(when):
+        """
+        Bar mask for an optional Pine ``when=`` condition.
+
+        ``when`` may be a series, a scalar bool, or — when a v5 script passes a
+        positional where v4 had ``when`` — not a condition at all. Anything
+        unusable means every bar, which is what Pine does when it is omitted.
+        """
+        if when is None:
+            return np.ones(n, bool)
+        try:
+            arr = np.asarray(when, dtype=bool)
+        except (TypeError, ValueError):
+            return np.ones(n, bool)
+        if arr.ndim == 0:
+            return np.full(n, bool(arr))
+        return arr if arr.size == n else np.ones(n, bool)
+
+    # Pine's order is (id, direction, qty, limit, stop, ...) and ``when`` only
+    # ever arrives as a keyword — it is what _restructure_if_blocks appends.
+    # Naming the numeric positionals stops a script's qty being read as the entry
+    # condition, which used to put one bogus signal on bar 0.
+    def __entry(label: str, direction: str = "long", qty=None, limit=None,
+                stop=None, *_a, when=None, **_kw):
+        for idx in np.where(__mask(when))[0]:
             _entries.append((int(idx), str(direction), label))
 
-    def __close(label: str = "", when=None, **kw):
-        arr = np.asarray(when, dtype=bool) if when is not None else np.ones(n, bool)
-        for idx in np.where(arr)[0]:
+    def __close(label: str = "", when=None, *_a, **_kw):
+        for idx in np.where(__mask(when))[0]:
             _entries.append((int(idx), "close", label))
 
-    def __close_all(**kw): pass
-    def __exit(**kw): pass
+    def __close_all(*_a, **_kw): pass
+    def __exit(*_a, **_kw): pass
 
     def __plot(series, title: str = "", color: str = "#58a6ff",
-               linewidth: int = 1, style: str = "line", **kw):
-        arr = np.asarray(series, float) if not isinstance(series, np.ndarray) else series
-        if len(arr) == n:
-            _plots.append({"name": title or "series", "color": color, "style": style, "data": arr})
+               linewidth: int = 1, style: str = "line", *_a, **_kw):
+        # A Pine colour can itself be a series — color = up ? green : red — but a
+        # plot in the chart payload carries a single colour, so take the last bar's.
+        if isinstance(color, np.ndarray):
+            color = str(color.reshape(-1)[-1]) if color.size else "#58a6ff"
+        if isinstance(style, np.ndarray):
+            style = str(style.reshape(-1)[-1]) if style.size else "line"
+        # bool and int series (plot(cond), plot(x ? 1 : 0)) must become float, or
+        # the NaN filter below cannot run on them.
+        arr = np.atleast_1d(np.asarray(series, dtype=float))
+        if arr.size == n:
+            _plots.append({"name": title or "series", "color": str(color),
+                           "style": str(style), "data": arr})
 
-    def __hline(value, title: str = "", color: str = "#7d8590", **kw):
+    def __hline(value, title: str = "", color: str = "#7d8590", *_a, **_kw):
         _hlines.append({"value": float(value), "title": title, "color": color})
 
     def __plotshape(*a, **kw): pass
     def __noop(*a, **kw): pass
 
-    def __input(default=None, title: str = "", **kw):   return default
-    def __input_int(default: int = 0, **kw):            return int(default)
-    def __input_float(default: float = 0.0, **kw):      return float(default)
-    def __input_bool(default: bool = True, **kw):       return bool(default)
-    def __input_str(default: str = "", **kw):           return str(default)
-    def __input_src(default=None, **kw):                return close if default is None else default
+    # Pine passes title/minval/maxval/step/options positionally as often as by
+    # keyword — input.int(14, "Length", 1, 200) is ordinary code — and there is no
+    # UI here to override an input with, so everything after the default is
+    # accepted and discarded. The first parameter is named ``defval`` because that
+    # is Pine's own name for it: a script writing input.int(defval=14) bound
+    # nothing under the old ``default`` name and silently got 0.
+    def __input(defval=None, *_a, **_kw):                return defval
+    def __input_int(defval: int = 0, *_a, **_kw):         return int(defval)
+    def __input_float(defval: float = 0.0, *_a, **_kw):   return float(defval)
+    def __input_bool(defval: bool = True, *_a, **_kw):    return bool(defval)
+    def __input_str(defval: str = "", *_a, **_kw):        return str(defval)
+    def __input_src(defval=None, *_a, **_kw):             return close if defval is None else defval
 
     def __nz(val, rep=0):
         arr = np.asarray(val, float)
@@ -972,36 +1215,65 @@ def execute(code: str, df: pd.DataFrame) -> dict:
     def __is_na(val):
         return np.isnan(np.asarray(val, float))
 
-    def __lag(series, offset: int):
+    def __lag(series, offset):
+        """
+        Pine's ``series[offset]`` — the value ``offset`` bars ago.
+
+        The offset can be computed (``src[lag]``, ``close[len - 1]``) and
+        ``math.floor`` hands back a float, which cannot index an array; anything
+        not usable as a bar count leaves the series untouched.
+        """
         arr = np.asarray(series, float)
-        if offset == 0: return arr
-        out = np.full(n, np.nan); out[offset:] = arr[:n - offset]; return out
+        try:
+            k = int(offset)
+        except (TypeError, ValueError):
+            return arr
+        if k <= 0 or arr.size != n:
+            return arr
+        out = np.full(n, np.nan)
+        if k < n:
+            out[k:] = arr[:n - k]
+        return out
 
     # TA wrappers that close over high/low/close/volume
     def __atr(length: int = 14):     return _atr(high, low, close, length)
-    def __tr():                       return _tr_arr(high, low, close)
-    def __vwap():                     return _vwap(high, low, close, volume)
+    def __tr(*_a, **_kw):             return _tr_arr(high, low, close)
+    def __vwap(*_a, **_kw):           return _vwap(high, low, close, volume)
     def __bb(src, length=20, mult=2.0): return _bb(np.asarray(src,float), length, mult)
     def __bbw(src, length=20, mult=2.0):
         u, b, l = _bb(np.asarray(src,float), length, mult)
         return (u - l) / b
-    def __kc(src, basis_len=20, mult=2.0, atr_len=14):
+    # Pine's 4th positional is useTrueRange, not a length. This ATR is always
+    # true-range based, so the flag is accepted and ignored; before, a `true` there
+    # bound to atr_len and quietly produced a 1-bar ATR.
+    def __kc(src, basis_len=20, mult=2.0, use_tr=True, atr_len=14):
         return _kc(np.asarray(src,float), high, low, close, basis_len, mult, atr_len)
-    def __kcw(src, basis_len=20, mult=2.0, atr_len=14):
+    def __kcw(src, basis_len=20, mult=2.0, use_tr=True, atr_len=14):
         u, b, l = _kc(np.asarray(src,float), high, low, close, basis_len, mult, atr_len)
         return (u - l) / b
     def __macd(src, fast=12, slow=26, sig=9): return _macd(np.asarray(src,float), fast, slow, sig)
     def __stoch(src, h, l, length=14):
         return _stoch(np.asarray(src,float), np.asarray(h,float), np.asarray(l,float), length)
-    def __mfi(length=14): return _mfi(high, low, close, volume, length)
+    def __vwma(src, length=20): return _vwma(src, volume, length)
+    def __wpr(length=14):        return _wpr(high, low, close, length)
+    def __mfi(src=None, length=14):
+        # Pine is ta.mfi(source, length); _mfi derives its own hlc3 typical price,
+        # which is the source virtually every script passes.
+        return _mfi(high, low, close, volume, length)
     def __dmi(length=14, smooth=14):
         adx_val, pdi, ndi = _adx(high, low, close, length); return pdi, ndi, adx_val
-    def __adx_val(length=14):
+    def __adx_val(length=14, smooth=14):
         adx_val, _, _ = _adx(high, low, close, length); return adx_val
 
     # array helpers (backed by Python lists for mutability in loops)
     def __array_new(size=0, init=float('nan')):
-        return [init] * int(size)
+        # A Pine script asking for a billion elements is a memory bomb, not a
+        # strategy: the sandbox's deadline cannot interrupt a single allocation.
+        n_el = int(size)
+        if n_el > MAX_ARRAY_ELEMENTS:
+            raise ValueError(f"array.new({n_el}) exceeds the "
+                             f"{MAX_ARRAY_ELEMENTS} element limit")
+        return [init] * n_el
     def __array_from(*args):
         return list(args[0]) if len(args)==1 and hasattr(args[0],'__iter__') else list(args)
     def __array_push(arr, val):    arr.append(val); return arr
@@ -1034,7 +1306,12 @@ def execute(code: str, df: pd.DataFrame) -> dict:
     def __array_indexof(arr, v):    return arr.index(v) if v in arr else -1
 
     # matrix (numpy 2d)
-    def __matrix_new(rows=0, cols=0, init=0.0): return np.full((int(rows),int(cols)), float(init))
+    def __matrix_new(rows=0, cols=0, init=0.0):
+        r, c = int(rows), int(cols)
+        if r * c > MAX_ARRAY_ELEMENTS:
+            raise ValueError(f"matrix.new({r},{c}) exceeds the "
+                             f"{MAX_ARRAY_ELEMENTS} element limit")
+        return np.full((r, c), float(init))
     def __matrix_get(m, r, c):  return float(m[int(r), int(c)])
     def __matrix_set(m, r, c, v): m[int(r), int(c)] = v; return m
     def __matrix_rows(m):        return m.shape[0]
@@ -1081,18 +1358,22 @@ def execute(code: str, df: pd.DataFrame) -> dict:
         correlation=_correlation, roc=_roc, mom=_mom, tsi=_tsi,
         cci=_cci,
         bb=lambda src,length=20,mult=2.0: _bb(np.asarray(src,float),length,mult),
-        kc=lambda src,bl=20,mult=2.0,al=14: _kc(np.asarray(src,float),high,low,close,bl,mult,al),
+        kc=lambda src,bl=20,mult=2.0,use_tr=True,al=14: _kc(np.asarray(src,float),high,low,close,bl,mult,al),
         macd=lambda src,fast=12,slow=26,sig=9: _macd(np.asarray(src,float),fast,slow,sig),
         stoch=lambda src,h,l,length=14: _stoch(np.asarray(src,float),np.asarray(h,float),np.asarray(l,float),length),
-        mfi=lambda length=14: _mfi(high,low,close,volume,length),
-        adx=lambda length=14: _adx(high,low,close,length)[0],
+        mfi=lambda src=None,length=14: _mfi(high,low,close,volume,length),
+        adx=lambda length=14,smooth=14: _adx(high,low,close,length)[0],
         dmi=lambda length=14,smooth=14: _adx(high,low,close,length),
         gaussian_wma=_gaussian_wma, gaussian_std=_gaussian_std,
+        rma=_rma, swma=_swma, median=_median, cross=_cross,
+        vwma=lambda src, length=20: _vwma(src, volume, length),
+        wpr=lambda length=14: _wpr(high, low, close, length),
     )
 
     ns: dict = {
         # series
-        "close": close, "open": open_, "high": high, "low": low, "volume": volume,
+        "close": close, "open": open_, "open_": open_,
+        "high": high, "low": low, "volume": volume,
         "hl2":   (high+low)/2,
         "hlc3":  (high+low+close)/3,
         "ohlc4": (open_+high+low+close)/4,
@@ -1117,8 +1398,11 @@ def execute(code: str, df: pd.DataFrame) -> dict:
         "_cum":_cum,"_tsum":_tsum,"_variance":_variance,"_stdev":_stdev,
         "_correlation":_correlation,"_roc":_roc,"_mom":_mom,"_tsi":_tsi,
         "_gaussian_wma":_gaussian_wma,"_gaussian_std":_gaussian_std,
+        "_where":_where,
+        "_rma":_rma,"_swma":_swma,"_median":_median,"_cross":_cross,
+        "_vwma":_vwma,"_wpr":_wpr,"__vwma":__vwma,"__wpr":__wpr,
         # wrapped TA
-        "__atr":__atr,"__tr":__tr(),"__vwap":__vwap(),"__bb":__bb,
+        "__atr":__atr,"__tr":__tr,"__vwap":__vwap,"__bb":__bb,
         "__bbw":__bbw,"__kc":__kc,"__kcw":__kcw,"__macd":__macd,
         "__stoch":__stoch,"__mfi":__mfi,"__dmi":__dmi,"__adx_val":__adx_val,
         # strategy state mock
@@ -1166,11 +1450,45 @@ def execute(code: str, df: pd.DataFrame) -> dict:
         "print":print,
     }
 
+    # Pine v4 called these without the ``ta.`` prefix — sma(close, 20), not
+    # ta.sma(close, 20) — and TradingView still runs v4 scripts, so a pasted one
+    # has to resolve them. Globals rather than more rewrite rules, because bare
+    # names are ambiguous: a script that assigns its own ``rsi`` or ``atr``
+    # variable shadows the alias, which is what Pine's own scoping does too.
+    ns.update({
+        "sma":_sma, "ema":_ema, "wma":_wma, "rma":_rma, "swma":_swma,
+        "dema":_dema, "tema":_tema, "hma":_hma, "alma":_alma, "vwma":__vwma,
+        "linreg":_linreg, "median":_median, "rsi":_rsi, "atr":__atr,
+        "cci":_cci, "mfi":__mfi, "wpr":__wpr, "macd":__macd,
+        "bb":__bb, "bbw":__bbw, "kc":__kc, "kcw":__kcw, "stoch":__stoch,
+        "dmi":__dmi, "adx":__adx_val, "tsi":_tsi,
+        "highest":_highest, "lowest":_lowest,
+        "highestbars":_highestbars, "lowestbars":_lowestbars,
+        "crossover":_crossover, "crossunder":_crossunder, "cross":_cross,
+        "pivothigh":_pivothigh, "pivotlow":_pivotlow,
+        "barssince":_barssince, "valuewhen":_valuewhen,
+        "percentrank":_percentrank, "change":_change,
+        "rising":_rising, "falling":_falling, "cum":_cum, "sum":_tsum,
+        "variance":_variance, "stdev":_stdev, "dev":_stdev,
+        "correlation":_correlation, "roc":_roc, "mom":_mom,
+        # series-or-call, see _Series
+        "tr":   _tr_arr(high, low, close).view(_Series),
+        "vwap": _vwap(high, low, close, volume).view(_Series),
+    })
+
     try:
         py_code = _pine_to_python(code)
-        exec(compile(py_code, "<pine>", "exec"), ns)
+        # Never a bare exec: ``run_restricted`` audits the transpiled AST,
+        # replaces ``__builtins__`` and the numeric modules with the minimum the
+        # translation needs, and runs the result under a wall-clock deadline.
+        # See ``agents/pine_sandbox.py`` for what each layer stops.
+        run_restricted(py_code, ns, timeout_s=timeout_s)
     except SyntaxError as e:
         _errors.append(f"Syntax error line {e.lineno}: {e.msg}")
+    except PineSecurityError as e:
+        _errors.append(f"Security error: {e}")
+    except PineTimeout as e:
+        _errors.append(f"Timeout: {e}")
     except Exception as e:
         _errors.append(f"Runtime error: {type(e).__name__}: {e}")
 

@@ -18,9 +18,14 @@ LABEL org.opencontainers.image.title="QuantTrader" \
       org.opencontainers.image.source="https://github.com/ProbotisOP/QuantTrader" \
       org.opencontainers.image.licenses="MIT"
 
+# QT_BIND_HOST states what CMD actually does (uvicorn --host 0.0.0.0) so the
+# config cannot claim loopback while listening on every interface. Pine
+# execution consequently refuses non-local callers until QT_PINE_API_TOKEN is
+# set — see api/routes.py.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    QT_BIND_HOST=0.0.0.0
 
 WORKDIR /app
 

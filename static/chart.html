@@ -1130,6 +1130,26 @@ function loadTemplate(name) {
 }
 
 // ── Run Pine Script ────────────────────────────────────────────────────────
+// Execution is token-gated (see api/routes.py): a loopback instance mints an
+// ephemeral token per process, otherwise the operator's QT_PINE_API_TOKEN is
+// asked for once and kept in localStorage.
+let _pineToken = null;
+async function pineToken() {
+  if (_pineToken) return _pineToken;
+  const saved = localStorage.getItem('qt_pine_token');
+  try {
+    const r = await fetch('/api/pine/token');
+    if (r.ok) { _pineToken = (await r.json()).token; return _pineToken; }
+  } catch (e) { /* fall through */ }
+  if (saved) { _pineToken = saved; return _pineToken; }
+  const entered = prompt('This instance requires its QT_PINE_API_TOKEN to run Pine Script.\nPaste the token:');
+  if (entered && entered.trim()) {
+    _pineToken = entered.trim();
+    localStorage.setItem('qt_pine_token', _pineToken);
+  }
+  return _pineToken;
+}
+
 async function runPine() {
   const code = $('pine-editor').value.trim();
   if (!code) return;
@@ -1138,11 +1158,22 @@ async function runPine() {
   $('btn-pine').className = 'tb-btn pine-active';
 
   try {
+    const token = await pineToken();
     const res = await fetch('/api/pine/execute', {
-      method:'POST', headers:{'Content-Type':'application/json'},
+      method:'POST',
+      headers:{'Content-Type':'application/json', 'Authorization':'Bearer ' + (token || '')},
       body: JSON.stringify({code, tf: currentTF}),
     });
     const json = await res.json();
+
+    if (!res.ok) {
+      if (res.status === 401 || res.status === 403) {
+        _pineToken = null; localStorage.removeItem('qt_pine_token');
+      }
+      $('pine-status').textContent = '✗ ' + (json.error || ('HTTP ' + res.status));
+      $('pine-status').className = 'pine-status err';
+      return;
+    }
 
     if (json.errors && json.errors.length) {
       $('pine-status').textContent = '✗ ' + json.errors[0];

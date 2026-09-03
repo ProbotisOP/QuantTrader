@@ -7,6 +7,10 @@ services:
     environment:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      # The container listens on 0.0.0.0, so /api/pine/execute refuses every
+      # caller until this is set. Generate one with
+      #   python -c "import secrets; print(secrets.token_urlsafe(32))"
+      QT_PINE_API_TOKEN: ${QT_PINE_API_TOKEN:-}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/status')"]
