@@ -15,7 +15,9 @@ Setup:
 """
 from __future__ import annotations
 import asyncio
+import contextlib
 import io
+import json
 import logging
 import os
 import time
@@ -27,6 +29,10 @@ import numpy as np
 
 logger = logging.getLogger("telegram")
 
+# httpx logs the full request URL at INFO, and a Telegram URL contains the bot
+# token. That is how the credential appeared in plain text on every failure.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
 # ── Config ────────────────────────────────────────────────────────────────────
 # Re-read from environment each call via _token()/_chat_id() so that values
 # set after module import (e.g. by dotenv loaded in main.py startup) are seen.
@@ -34,9 +40,124 @@ def _token() -> str:
     return os.getenv("TELEGRAM_BOT_TOKEN", "")
 
 def _chat_id() -> str:
-    return os.getenv("TELEGRAM_CHAT_ID", "")
+    return os.getenv("TELEGRAM_CHAT_ID", "") or _load_persisted_chat_id()
 
 _BASE = "https://api.telegram.org/bot"
+
+# ── Delivery guard ────────────────────────────────────────────────────────────
+# Every send used to be attempted unconditionally, so a bad token produced one
+# 401 per trade, back to back, forever — and the failing URL contains the token,
+# so httpx's INFO log leaked the credential on every line.
+#
+# Three protections, all here so no caller has to remember them:
+#   * permanent failures (401 Unauthorized, 403 Forbidden) trip a breaker; the
+#     cause is a bad token or a blocked bot and retrying cannot fix it
+#   * 429 honours Telegram's own ``retry_after``
+#   * anything else backs off exponentially to a ceiling
+# Plus a floor on the interval between sends, because Telegram rate-limits a
+# single chat to roughly one message per second.
+
+_AUTH_FAIL_COOLDOWN_SEC = 3600.0   # a bad token will still be bad in a minute
+_MAX_BACKOFF_SEC = 60.0
+_MIN_SEND_INTERVAL_SEC = 1.0
+_FAILURES_BEFORE_PAUSE = 3
+
+
+class _Circuit:
+    """Tracks whether sending is currently worth attempting."""
+
+    def __init__(self) -> None:
+        self.blocked_until: float = 0.0
+        self.consecutive_failures: int = 0
+        self.last_send: float = 0.0
+        self.suppressed: int = 0
+        self._reason: str = ""
+
+    def is_open(self) -> bool:
+        return time.monotonic() < self.blocked_until
+
+    def remaining(self) -> float:
+        return max(0.0, self.blocked_until - time.monotonic())
+
+    def block(self, seconds: float, reason: str) -> None:
+        self.blocked_until = time.monotonic() + seconds
+        self._reason = reason
+        logger.warning(
+            "[telegram] pausing notifications for %.0fs (%s). "
+            "Suppressed so far: %d", seconds, reason, self.suppressed,
+        )
+
+    def record_failure(self, status: Optional[int], retry_after: Optional[float]) -> None:
+        self.consecutive_failures += 1
+        if status in (401, 403):
+            self.block(_AUTH_FAIL_COOLDOWN_SEC,
+                       f"HTTP {status} — check TELEGRAM_BOT_TOKEN; retrying will not help")
+            return
+        if status == 429 and retry_after:
+            self.block(float(retry_after), "rate limited by Telegram")
+            return
+        if self.consecutive_failures >= _FAILURES_BEFORE_PAUSE:
+            backoff = min(_MAX_BACKOFF_SEC,
+                          2.0 ** (self.consecutive_failures - _FAILURES_BEFORE_PAUSE + 1))
+            self.block(backoff, f"{self.consecutive_failures} consecutive failures")
+
+    def record_success(self) -> None:
+        if self.suppressed:
+            logger.info("[telegram] recovered; %d notification(s) were suppressed",
+                        self.suppressed)
+        self.consecutive_failures = 0
+        self.suppressed = 0
+        self.blocked_until = 0.0
+        self._reason = ""
+
+    def status(self) -> dict:
+        return {
+            "paused": self.is_open(),
+            "resumes_in_sec": round(self.remaining(), 1) if self.is_open() else 0,
+            "consecutive_failures": self.consecutive_failures,
+            "suppressed": self.suppressed,
+            "reason": self._reason,
+        }
+
+
+_circuit = _Circuit()
+
+
+def circuit_status() -> dict:
+    """Exposed via /api/telegram/status so a silent notifier is visible."""
+    return _circuit.status()
+
+
+def reset_circuit() -> None:
+    """Clear the breaker — call after changing the token."""
+    _circuit.record_success()
+
+
+async def _guard() -> bool:
+    """
+    False when the caller should skip sending.
+
+    Also enforces the minimum interval, so a burst of closed trades is paced
+    rather than fired at the API all at once.
+    """
+    if not _token() or not _chat_id():
+        return False
+    if _circuit.is_open():
+        _circuit.suppressed += 1
+        return False
+    gap = time.monotonic() - _circuit.last_send
+    if gap < _MIN_SEND_INTERVAL_SEC:
+        await asyncio.sleep(_MIN_SEND_INTERVAL_SEC - gap)
+    _circuit.last_send = time.monotonic()
+    return True
+
+
+def _retry_after(resp) -> Optional[float]:
+    with contextlib.suppress(Exception):
+        return float(resp.json().get("parameters", {}).get("retry_after"))
+    with contextlib.suppress(Exception):
+        return float(resp.headers.get("Retry-After"))
+    return None
 
 # ── Chat-ID auto-discovery ────────────────────────────────────────────────────
 
@@ -73,66 +194,96 @@ async def discover_chat_id() -> str:
 
 
 def _persist_chat_id(chat_id: str) -> None:
-    """Write TELEGRAM_CHAT_ID back into .env so it's remembered."""
-    env_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env")
+    """
+    Remember the discovered chat_id in a runtime state file.
+
+    Deliberately not written back into ``.env``: an application editing its own
+    credential file is a footgun, and the previous version only rewrote an
+    already-present ``TELEGRAM_CHAT_ID=`` line — if the key was absent the value
+    was silently never saved, under a bare ``except Exception: pass``.
+    """
+    path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                        "runtime_state.json")
     try:
-        with open(env_path) as f:
-            lines = f.readlines()
-        with open(env_path, "w") as f:
-            for line in lines:
-                if line.startswith("TELEGRAM_CHAT_ID="):
-                    f.write(f"TELEGRAM_CHAT_ID={chat_id}\n")
-                else:
-                    f.write(line)
-    except Exception:
-        pass
+        state = {}
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                state = json.load(f) or {}
+        state["telegram_chat_id"] = chat_id
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+        logger.info("[telegram] chat_id saved to runtime_state.json")
+    except (OSError, ValueError) as exc:
+        logger.warning("[telegram] could not persist chat_id: %s", exc)
+
+
+def _load_persisted_chat_id() -> str:
+    path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                        "runtime_state.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return str((json.load(f) or {}).get("telegram_chat_id", "") or "")
+    except (OSError, ValueError):
+        return ""
 
 
 # ── Low-level send helpers ────────────────────────────────────────────────────
 
 async def _send_text(text: str, parse_mode: str = "HTML") -> bool:
-    tok = _token(); cid = _chat_id()
-    if not tok or not cid:
-        logger.warning(f"[telegram] skip send — token={bool(tok)} chat_id={bool(cid)}")
+    if not await _guard():
         return False
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             r = await client.post(
-                f"{_BASE}{tok}/sendMessage",
-                json={"chat_id": cid, "text": text,
+                f"{_BASE}{_token()}/sendMessage",
+                json={"chat_id": _chat_id(), "text": text,
                       "parse_mode": parse_mode, "disable_web_page_preview": True},
             )
-            data = r.json()
-            if not data.get("ok"):
-                logger.warning(f"[telegram] sendMessage failed: {r.text[:200]}")
-            else:
-                logger.info("[telegram] message sent OK")
-            return bool(data.get("ok"))
-    except Exception as e:
-        logger.error(f"[telegram] send_text error: {e}")
+        return _handle_response(r, "sendMessage")
+    except Exception as exc:
+        logger.error("[telegram] sendMessage error: %s", exc)
+        _circuit.record_failure(None, None)
         return False
 
 
 async def _send_photo(image_bytes: bytes, caption: str = "") -> bool:
-    tok = _token(); cid = _chat_id()
-    if not tok or not cid:
+    if not await _guard():
         return False
     try:
         async with httpx.AsyncClient(timeout=20) as client:
             r = await client.post(
-                f"{_BASE}{tok}/sendPhoto",
-                data={"chat_id": cid, "caption": caption, "parse_mode": "HTML"},
+                f"{_BASE}{_token()}/sendPhoto",
+                data={"chat_id": _chat_id(), "caption": caption, "parse_mode": "HTML"},
                 files={"photo": ("chart.png", image_bytes, "image/png")},
             )
-            data = r.json()
-            if not data.get("ok"):
-                logger.warning(f"[telegram] sendPhoto failed: {r.text[:200]}")
-            else:
-                logger.info("[telegram] photo sent OK")
-            return bool(data.get("ok"))
-    except Exception as e:
-        logger.error(f"[telegram] send_photo error: {e}")
+        return _handle_response(r, "sendPhoto")
+    except Exception as exc:
+        logger.error("[telegram] sendPhoto error: %s", exc)
+        _circuit.record_failure(None, None)
         return False
+
+
+def _handle_response(resp, label: str) -> bool:
+    """
+    Interpret one API response and update the breaker.
+
+    The error body is logged, never the request URL: the URL embeds the bot
+    token, which is how the token ended up in plain text on every failure line.
+    """
+    ok = False
+    with contextlib.suppress(Exception):
+        ok = bool(resp.json().get("ok"))
+    if ok:
+        _circuit.record_success()
+        logger.debug("[telegram] %s ok", label)
+        return True
+
+    body = ""
+    with contextlib.suppress(Exception):
+        body = str(resp.json().get("description", ""))[:200]
+    logger.warning("[telegram] %s failed: HTTP %s %s", label, resp.status_code, body)
+    _circuit.record_failure(resp.status_code, _retry_after(resp))
+    return False
 
 
 # ── Chart generator ───────────────────────────────────────────────────────────

@@ -1,1 +1,44 @@
-node_modules
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+.coverage.*
+
+# ── Secrets — never commit ────────────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+
+# ── Node / dashboard ──────────────────────────────────────────────────────────
+node_modules/
+dashboard/node_modules/
+dashboard/dist/
+
+# ── Generated data & artifacts ────────────────────────────────────────────────
+charts/backtest_cache/
+charts/*.html
+research/results/
+trades/
+*.log
+
+# ── Audit scratch (temporary) ─────────────────────────────────────────────────
+_audit_tmp/
+
+# ── Editors / OS ──────────────────────────────────────────────────────────────
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Runtime state (discovered chat_id etc.)
+runtime_state.json

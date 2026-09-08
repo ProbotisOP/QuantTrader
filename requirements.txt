@@ -1,12 +1,28 @@
+# ── Web / server ──────────────────────────────────────────────────────────────
 fastapi==0.111.0
 uvicorn[standard]==0.30.1
 websockets==12.0
 aiohttp==3.9.5
+httpx==0.27.0
+python-dotenv==1.0.1
+
+# ── Data / numerics ───────────────────────────────────────────────────────────
 pandas==2.2.2
 numpy==1.26.4
-ta==0.11.0
-plotly==5.22.0
-kaleido==0.2.1
-python-dotenv==1.0.1
-httpx==0.27.0
-asyncio-throttle==1.0.2
+# Required by pandas.to_parquet / read_parquet for the backtest data cache.
+# It was imported but undeclared, so parquet caching failed at runtime in Docker.
+pyarrow==17.0.0
+
+# ── Charts ────────────────────────────────────────────────────────────────────
+# agents/telegram_notifier.py imports matplotlib for trade chart images. It was
+# undeclared, so every Telegram chart failed with ModuleNotFoundError while the
+# Dockerfile installed its native libs.
+matplotlib==3.9.2
+
+# Removed: ta, plotly, kaleido, asyncio-throttle.
+# `ta` was never imported anywhere. plotly/kaleido were used only by
+# visualization/chart_generator.py, which is absent from the repository.
+# asyncio-throttle was never imported either.
+
+# ── Tests ─────────────────────────────────────────────────────────────────────
+# Install with: pip install -r requirements-dev.txt

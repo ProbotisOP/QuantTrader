@@ -38,6 +38,13 @@ logger = logging.getLogger("backtest.api")
 _last_result = None
 
 
+def _store_default_tf(store) -> str:
+    """Fall back to the configured signal timeframe, not a hard-coded 15m."""
+    from config import config
+    return (config.SIGNAL_TIMEFRAME if store.knows(config.SIGNAL_TIMEFRAME)
+            else (store.timeframes[0] if store.timeframes else "15m"))
+
+
 # ── Request models ─────────────────────────────────────────────────────────────
 
 class RunRequest(BaseModel):
@@ -148,7 +155,8 @@ def attach_backtest_routes(app, store) -> None:
                     from backtest.data.loader import load_csv
                     df = load_csv(req.csv_url)
                 elif req.data_source == "store":
-                    df = store.get_candles(req.timeframe if req.timeframe in {"5m","15m","4h"} else "15m")
+                    df = store.get_candles(req.timeframe if store.knows(req.timeframe)
+                                           else _store_default_tf(store))
                     if df.empty:
                         raise RuntimeError("No in-memory candles. Wait for the live system to load data first.")
                 else:
@@ -380,7 +388,8 @@ async def _load_data(req: RunRequest, store):
     loop = asyncio.get_event_loop()
 
     if req.data_source == "store":
-        df = store.get_candles(req.timeframe if req.timeframe in {"5m", "15m", "4h"} else "15m")
+        df = store.get_candles(req.timeframe if store.knows(req.timeframe)
+                               else _store_default_tf(store))
         if df.empty:
             raise RuntimeError("No in-memory candles. Wait for the live system to load data first.")
         return df

@@ -66,8 +66,15 @@ class TradeRecord:
     pnl:         Optional[float] = None   # net of fees
     pnl_pct:     Optional[float] = None
     status:      TradeStatus     = TradeStatus.OPEN
-    close_reason: str            = ""     # TP | SL | REVERSE | MANUAL
+    close_reason: str            = ""     # TP | SL | REVERSE | END | MANUAL
     equity_at_close: float       = 0.0
+    # ── Audit trail ───────────────────────────────────────────────────────────
+    regime:        str   = ""     # market regime tagged at entry
+    signal_ts:     int   = 0      # bar that produced the signal (≠ open_ts)
+    entry_slippage: float = 0.0   # $ paid to slippage on the way in
+    exit_slippage:  float = 0.0   # $ paid to slippage on the way out
+    notional:       float = 0.0   # entry × qty, for exposure/leverage checks
+    strategy:       str   = ""    # strategy identifier + version
 
     def to_dict(self) -> dict:
         return {
@@ -87,4 +94,10 @@ class TradeRecord:
             "equity_at_close": self.equity_at_close,
             "entry_fee":    self.entry_fee,
             "exit_fee":     self.exit_fee,
+            "regime":       self.regime,
+            "signal_ts":    self.signal_ts,
+            "entry_slippage": self.entry_slippage,
+            "exit_slippage":  self.exit_slippage,
+            "notional":     self.notional,
+            "strategy":     self.strategy,
         }
