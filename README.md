@@ -63,11 +63,11 @@ flowchart LR
   end
   subgraph core [QuantTrader]
     Store[(Data store)]
-    Vol[Vol Derivative v3]
-    Conf[Confluence & Protections]
-    Paper[Persistent Paper Trader]
-    BT[O(N) Backtester / WF / MC]
-    Pine[Pine Executor]
+    Vol["Vol Derivative v3"]
+    Conf["Confluence & Protections"]
+    Paper["Persistent Paper Trader"]
+    BT["O(N) Backtester / WF / MC"]
+    Pine["Pine Executor"]
     API[FastAPI]
   end
   REST --> Store
