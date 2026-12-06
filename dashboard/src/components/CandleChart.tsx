@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
-import { createChart, ColorType, CandlestickSeries } from 'lightweight-charts';
-import type { IChartApi, ISeriesApi, CandlestickSeriesOptions } from 'lightweight-charts';
+import { createChart, ColorType, CandlestickSeries, createSeriesMarkers } from 'lightweight-charts';
+import type { IChartApi, ISeriesApi, CandlestickSeriesOptions, ISeriesMarkersPluginApi, SeriesMarker, Time } from 'lightweight-charts';
 import type { OHLCBar, Signal } from '../types';
 
 interface Props {
@@ -13,6 +13,7 @@ export function CandleChart({ candles, signals = [], height = 320 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef     = useRef<IChartApi | null>(null);
   const candleRef    = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const markersRef   = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -33,22 +34,41 @@ export function CandleChart({ candles, signals = [], height = 320 }: Props) {
       wickUpColor: '#3fb950', wickDownColor: '#f85149',
     } as CandlestickSeriesOptions);
     candleRef.current = candleSeries as ISeriesApi<'Candlestick'>;
+    markersRef.current = createSeriesMarkers(candleSeries, []);
 
     const ro = new ResizeObserver(() => {
       if (containerRef.current) chart.resize(containerRef.current.clientWidth, height);
     });
     ro.observe(containerRef.current);
 
-    return () => { ro.disconnect(); chart.remove(); };
+    return () => {
+      markersRef.current?.detach();
+      markersRef.current = null;
+      ro.disconnect();
+      chart.remove();
+    };
   }, [height]);
 
   useEffect(() => {
     if (!candleRef.current || candles.length === 0) return;
-    const data = candles.map(c => ({ time: c.t as number, open: c.o, high: c.h, low: c.l, close: c.c }));
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (candleRef.current as any).setData(data);
+    const data = candles.map(c => ({ time: c.t as Time, open: c.o, high: c.h, low: c.l, close: c.c }));
+    candleRef.current.setData(data);
     if (chartRef.current) chartRef.current.timeScale().fitContent();
   }, [candles]);
+
+  useEffect(() => {
+    if (!markersRef.current) return;
+    const markers: SeriesMarker<Time>[] = [...signals]
+      .sort((a, b) => a.ts - b.ts)
+      .map(s => ({
+        time:     s.ts as Time,
+        position: s.action === 'BUY' ? 'belowBar' : 'aboveBar',
+        color:    s.action === 'BUY' ? '#3fb950' : '#f85149',
+        shape:    s.action === 'BUY' ? 'arrowUp' : 'arrowDown',
+        text:     s.action,
+      }));
+    markersRef.current.setMarkers(markers);
+  }, [signals]);
 
   const buySignals  = signals.filter(s => s.action === 'BUY');
   const sellSignals = signals.filter(s => s.action === 'SELL');

@@ -6,7 +6,7 @@
 
 **Your desk. Your data. Zero exchange keys for the basics.**
 
-*A live BTC/USDT terminal that streams real candles, runs a volatility-derivative brain, paper-trades with real TP/SL logic, and lets you throw Pine-style ideas at the same stack.*
+*A live BTC/USDT terminal that streams real candles, runs a volatility-derivative v3 brain with 4H/order-flow/funding confluence, paper-trades persistently with backtest-parity sizing, lets you backtest & walk-forward optimize in milliseconds, and lets you throw Pine-style ideas at the same stack.*
 
 <br/>
 
@@ -34,11 +34,13 @@ Most “trading demos” are either a static chart or a black box. **QuantTrader
 
 | You get | Why it hits |
 |--------|-------------|
-| **Live pulse** | Aggregate trades + closed 5m/15m klines over WebSockets — not yesterday’s CSV cosplay |
-| **Volatility derivative** | Bar-to-bar velocity → magnitude → smooth → adaptive bands → **BUY / SELL** with USD-style TP/SL (1 “pip” = **$1** on BTC) |
-| **Paper that counts** | Startup **replay** across real OHLC bars, then live checks every ~10s — wins, losses, and stats before you touch the UI |
-| **Pine, but yours** | A real subset of Pine-style syntax **transpiled to Python** — `ta.*`, entries, plots — against the same candles the app uses |
-| **Terminal UI** | Dark, monospace, chart-forward — built to feel like a desk, not a marketing landing page |
+| **Live pulse** | Aggregate trades + closed 5m/15m klines (with taker buy volume) + live perp funding over Binance WS/REST |
+| **Volatility derivative v3** | Normalised vol expansion + **ATR-adaptive TP/SL** (`5× / 2× ATR14`), EMA slope/alignment trend gate, and `2× ATR` anti-climax filter |
+| **Confluence & protections** | Closed **4H/1D regime filter**, **taker flow + funding conviction sizing** (`0.70×–1.45×`), 4-bar post-loss cooldown, and `2%` daily loss kill-switch |
+| **Persistent paper trader** | Disk-persisted (`paper_state.json` + `paper_trades.jsonl`) with 1× spot cap, gross paper vs. live-net (`0.04%` fee / `0.02%` slip) equity, and live fill slippage tracking |
+| **O(N) Backtest & Walk-Forward** | Strictly causal zero-lookahead engine (~10ms / 1k bars), rolling OOS walk-forward optimizer, 3-method Monte Carlo, Sortino & Buy-and-Hold alpha metrics, and bar-by-bar replay UI |
+| **Pine, but yours** | A real subset of Pine v5/v6 syntax **transpiled to Python** — `ta.*`, entries, plots — against the same candles the app uses |
+| **Dual UI** | Dark monospace live terminal (`/`) + React/Lightweight-Charts backtest dashboard (`/backtest/`) |
 
 ---
 
@@ -46,34 +48,43 @@ Most “trading demos” are either a static chart or a black box. **QuantTrader
 
 Three lanes merge into one app:
 
-1. **Ingest** — Historical **5m / 15m / 4h** from REST, then keep the tape hot with streams. Everything lands in a tight in-memory **data store**.
-2. **Think** — The **volatility derivative** agent measures how fast price moves, smooths the chaos, and fires when smoothed vol crosses its own peak/low regime.
-3. **Simulate** — **Paper trader** replays signal history on launch (so the dashboard isn’t empty), then rides live price for TP/SL and new crosses.
+1. **Ingest** — Historical **5m / 15m / 4h** OHLCV + `taker_buy_base` + Binance Futures funding rate from public REST, kept live via WebSockets in an in-memory **data store**.
+2. **Think** — **Volatility Derivative v3** detects normalised vol breakouts with ATR-adaptive stops, EMA slope/alignment, and anti-climax filtering; the **Confluence Layer** gates by closed 4H trend and sizes by taker flow + funding conviction (`0.70×–1.45×`).
+3. **Simulate & Validate** — **Paper trader** persists live trades to disk (surviving restarts with 1× risk-capped sizing, protections, and gross vs. live-net PnL); the **Backtest & Walk-Forward** engine validates everything OOS with Monte Carlo stress testing.
 
-The browser terminal at **`/`** is FastAPI + static assets: charts, vol panel, Pine editor, PnL — all first-class citizens.
+The live terminal is served at **`/`** and the React backtest/Monte-Carlo/replay dashboard at **`/backtest/`**.
 
 ```mermaid
 flowchart LR
-  subgraph sources [Binance]
-    REST[REST klines]
+  subgraph sources [Binance Public APIs]
+    REST[Spot REST klines]
+    FAPI[Futures Funding]
     WS[WebSocket streams]
   end
   subgraph core [QuantTrader]
     Store[(Data store)]
-    Vol[Volatility derivative]
-    Paper[Paper trader]
-    Pine[Pine executor]
+    Vol[Vol Derivative v3]
+    Conf[Confluence & Protections]
+    Paper[Persistent Paper Trader]
+    BT[O(N) Backtester / WF / MC]
+    Pine[Pine Executor]
     API[FastAPI]
   end
   REST --> Store
+  FAPI --> Store
   WS --> Store
   Store --> Vol
+  Store --> Conf
   Store --> Pine
-  Vol --> Paper
+  Vol --> Conf
+  Conf --> Paper
+  Vol --> BT
+  Conf --> BT
   API --> Store
   API --> Vol
   API --> Pine
   API --> Paper
+  API --> BT
 ```
 
 ---
@@ -144,16 +155,22 @@ The workflow pushes `DOCKERHUB_USERNAME/quanttrader:latest` on every push to `ma
 
 | Path | What it’s doing |
 |------|-----------------|
-| `main.py` | Orchestration: history load → paper replay → WS + refresh tasks → uvicorn |
+| `main.py` | Orchestration: history + funding load → persisted paper resume/replay → WS + live loop → uvicorn |
 | `config.py` | Symbol, endpoints, candle windows |
-| `data/historical.py` | Async OHLCV fetch + periodic refresh |
-| `data/binance_ws.py` | WebSockets with reconnect backoff |
-| `data/data_store.py` | Price + candle DataFrames, async-safe updates |
-| `agents/volatility_derivative.py` | Signal math + series for the chart layer |
-| `agents/paper_trader.py` | Opens, closes, replay, stats |
-| `agents/pine_executor.py` | Pine → Python sandbox |
-| `api/routes.py` | HTTP + WebSocket routes |
-| `static/terminal.html` | The actual terminal experience |
+| `data/historical.py` | Async Spot OHLCV + Futures funding fetch & periodic refresh |
+| `data/binance_ws.py` | WebSockets (aggTrade + closed klines with taker buy volume) with reconnect backoff |
+| `data/data_store.py` | Price, funding rate & candle DataFrames, async-safe updates |
+| `agents/volatility_derivative.py` | Strictly causal O(N) Volatility Derivative v3 (ATR stops, trend quality, anti-climax) |
+| `agents/confluence_layer.py` | Causal 4H/1D trend filter, taker flow ratio & perp funding conviction sizing |
+| `agents/paper_trader.py` | Persistent backtest-parity paper engine (`paper_state.json` + `paper_trades.jsonl`) |
+| `agents/monte_carlo_engine.py` | 3-method Monte Carlo (bootstrap, regime-switching, per-trade scaled fat-tail slippage) |
+| `agents/pine_executor.py` | Pine v5/v6 → Python sandbox |
+| `agents/telegram_notifier.py` | Trade entry/close alerts + matplotlib chart snapshots |
+| `backtest/` | Event-driven O(N) backtester, rolling OOS walk-forward optimizer, metrics, TTL loader & WS replayer |
+| `dashboard/` | React 19 + Lightweight Charts v5 backtest/walk-forward/Monte-Carlo/replay UI (builds to `static/backtest/`) |
+| `api/routes.py` | Live terminal HTTP + WebSocket routes |
+| `static/terminal.html` | Live trading terminal UI |
+| `tests/test_backtest_suite.py` | Offline unit & invariant tests (causality, sizing, metrics, walk-forward, persistence) |
 
 ---
 
@@ -161,13 +178,28 @@ The workflow pushes `DOCKERHUB_USERNAME/quanttrader:latest` on every push to `ma
 
 | Method | Path | What happens |
 |--------|------|----------------|
-| `GET` | `/` | Full terminal UI |
-| `GET` | `/status` | OK, timestamp, price, candle counts |
+| `GET` | `/` | Live trading terminal UI |
+| `GET` | `/backtest/` | Backtest, Walk-Forward, Monte Carlo & Replay dashboard |
+| `GET` | `/status` | OK, timestamp, live price, perp funding rate, candle counts |
 | `GET` | `/api/candles/{tf}` | JSON OHLCV — `5m`, `15m`, `4h` |
-| `GET` | `/api/paper/status` | Open position, recent trades, win rate, PnL |
-| `POST` | `/api/volatility/analyse` | Run the vol strategy with custom params |
+| `GET` | `/api/paper/status` | Open position, equity (gross & live-net est), live vs. replay stats, guard state |
+| `GET` | `/api/paper/journal` | Persisted JSONL closed trade journal |
+| `POST` | `/api/paper/close` | Force-close open paper position at live market price |
+| `POST` | `/api/paper/reset` | Clear trade history and disk persistence |
+| `POST` | `/api/volatility/analyse` | Run v3 strategy + live confluence snapshot with custom params |
+| `POST` | `/api/backtest/run` | Run O(N) backtest with confluence & protections |
+| `POST` | `/api/backtest/run_stream` | SSE-streamed backtest with real-time progress |
+| `POST` | `/api/backtest/run_walkforward` | Rolling OOS walk-forward parameter optimization |
+| `POST` | `/api/backtest/montecarlo` | 3-method Monte Carlo stress test on last backtest |
 | `POST` | `/api/pine/execute` | Body: `{ "code": "...", "tf": "15m" }` |
-| `WS` | `/ws/stream` | ~1 msg/s: `price` + `ts` |
+| `WS` | `/ws/stream` | ~1 msg/s live `price` + `ts` |
+| `WS` | `/ws/backtest/replay` | Bar-by-bar backtest replay stream |
+
+### Run tests
+
+```bash
+python tests/test_backtest_suite.py
+```
 
 CORS is wide open for local dev — **lock it down** before you ship anything public.
 

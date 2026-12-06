@@ -104,22 +104,33 @@ export default function App() {
                         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, fontFamily: 'monospace' }}>
                           <thead>
                             <tr style={{ color: '#7d8590', borderBottom: '1px solid #30363d' }}>
-                              {['Window', 'Trades', 'Win%', 'PnL', 'Sharpe', 'Max DD%'].map(h => (
+                              {['Window', 'Selected Params', 'Train%', 'OOS Trades', 'Win%', 'OOS PnL', 'Sharpe', 'Max DD%'].map(h => (
                                 <th key={h} style={{ padding: '4px 8px', textAlign: 'left' }}>{h}</th>
                               ))}
                             </tr>
                           </thead>
                           <tbody>
-                            {result.walk_forward_windows.map((w: Record<string, unknown>, i) => (
+                            {result.walk_forward_windows.map((w: Record<string, unknown>, i) => {
+                              const p = (w.selected_params ?? {}) as Record<string, unknown>;
+                              const stopStr = p.use_atr_stops
+                                ? `TP ${p.tp_atr_mult}× / SL ${p.sl_atr_mult}× ATR`
+                                : `TP ${p.tp_pct}% / SL ${p.sl_pct}%`;
+                              const paramStr = p.smooth_period != null
+                                ? `${stopStr} · sm ${p.smooth_period} · ema ${p.trend_period}`
+                                : '—';
+                              return (
                               <tr key={i} style={{ borderBottom: '1px solid #21262d' }}>
                                 <td style={{ padding: '3px 8px', color: '#7d8590' }}>{i + 1}</td>
+                                <td style={{ padding: '3px 8px', color: '#58a6ff' }}>{paramStr}</td>
+                                <td style={{ padding: '3px 8px', color: Number(w.train_return_pct) >= 0 ? '#3fb950' : '#f85149' }}>{Number(w.train_return_pct ?? 0).toFixed(2)}%</td>
                                 <td style={{ padding: '3px 8px' }}>{String(w.total_trades ?? '—')}</td>
                                 <td style={{ padding: '3px 8px', color: Number(w.win_rate_pct) >= 50 ? '#3fb950' : '#f85149' }}>{Number(w.win_rate_pct ?? 0).toFixed(1)}%</td>
                                 <td style={{ padding: '3px 8px', color: Number(w.total_pnl) >= 0 ? '#3fb950' : '#f85149' }}>{Number(w.total_pnl ?? 0) >= 0 ? '+' : ''}{Number(w.total_pnl ?? 0).toFixed(2)}</td>
                                 <td style={{ padding: '3px 8px' }}>{Number(w.sharpe ?? 0).toFixed(2)}</td>
                                 <td style={{ padding: '3px 8px', color: '#f85149' }}>{Number(w.max_drawdown_pct ?? 0).toFixed(2)}%</td>
                               </tr>
-                            ))}
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -150,6 +161,8 @@ export default function App() {
                   initialCapital={result.config.initial_capital}
                   trades={result.trades}
                   nTrades={result.trades.length}
+                  tpPct={result.config.tp_pct}
+                  slPct={result.config.sl_pct}
                 />
               )}
 

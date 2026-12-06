@@ -109,18 +109,80 @@ export function Controls() {
             <input type="range" min={100} max={5000} step={100} value={request.limit}
               onChange={e => setRequest({ limit: +e.target.value })} style={{ width: '100%' }} />
           </Field>
+          {request.data_source === 'binance' && (
+            <Field label="Cache">
+              <label style={{ color: '#e6edf3', fontSize: 12, cursor: 'pointer' }}>
+                <input type="checkbox" checked={request.force_refresh}
+                  onChange={e => setRequest({ force_refresh: e.target.checked })} style={{ marginRight: 6 }} />
+                Force refresh from Binance (bypass 5m cache)
+              </label>
+            </Field>
+          )}
         </>
       )}
 
       {tab === 'strategy' && (
         <>
-          <Field label={`TP % (${request.tp_pct})`}>
-            <input type="range" min={0.1} max={3} step={0.05} value={request.tp_pct}
-              onChange={e => setRequest({ tp_pct: +e.target.value })} style={{ width: '100%' }} />
+          <Field label="Stop / Target Mode">
+            <label style={{ color: '#e6edf3', fontSize: 12, cursor: 'pointer' }}>
+              <input type="checkbox" checked={request.use_atr_stops}
+                onChange={e => setRequest({ use_atr_stops: e.target.checked })} style={{ marginRight: 6 }} />
+              ATR-Adaptive Stops (recommended)
+            </label>
           </Field>
-          <Field label={`SL % (${request.sl_pct})`}>
-            <input type="range" min={0.05} max={1.5} step={0.05} value={request.sl_pct}
-              onChange={e => setRequest({ sl_pct: +e.target.value })} style={{ width: '100%' }} />
+          {request.use_atr_stops ? (
+            <>
+              <Field label={`TP Multiplier (${request.tp_atr_mult}× ATR)`}>
+                <input type="range" min={1.5} max={8} step={0.5} value={request.tp_atr_mult}
+                  onChange={e => setRequest({ tp_atr_mult: +e.target.value })} style={{ width: '100%' }} />
+              </Field>
+              <Field label={`SL Multiplier (${request.sl_atr_mult}× ATR)`}>
+                <input type="range" min={0.5} max={4} step={0.25} value={request.sl_atr_mult}
+                  onChange={e => setRequest({ sl_atr_mult: +e.target.value })} style={{ width: '100%' }} />
+              </Field>
+              <Field label={`ATR Period (${request.atr_period})`}>
+                <input type="range" min={5} max={30} step={1} value={request.atr_period}
+                  onChange={e => setRequest({ atr_period: +e.target.value })} style={{ width: '100%' }} />
+              </Field>
+            </>
+          ) : (
+            <>
+              <Field label={`TP % (${request.tp_pct})`}>
+                <input type="range" min={0.1} max={3} step={0.05} value={request.tp_pct}
+                  onChange={e => setRequest({ tp_pct: +e.target.value })} style={{ width: '100%' }} />
+              </Field>
+              <Field label={`SL % (${request.sl_pct})`}>
+                <input type="range" min={0.05} max={1.5} step={0.05} value={request.sl_pct}
+                  onChange={e => setRequest({ sl_pct: +e.target.value })} style={{ width: '100%' }} />
+              </Field>
+            </>
+          )}
+          <Field label="Entry Filters & Confluence">
+            <label style={{ color: '#e6edf3', fontSize: 12, cursor: 'pointer', display: 'block', marginBottom: 4 }}>
+              <input type="checkbox" checked={request.use_trend_confirm}
+                onChange={e => setRequest({ use_trend_confirm: e.target.checked })} style={{ marginRight: 6 }} />
+              Trend Quality Gate (EMA slope + align)
+            </label>
+            <label style={{ color: '#e6edf3', fontSize: 12, cursor: 'pointer', display: 'block', marginBottom: 4 }}>
+              <input type="checkbox" checked={request.use_htf_filter}
+                onChange={e => setRequest({ use_htf_filter: e.target.checked })} style={{ marginRight: 6 }} />
+              Higher-TF Regime Filter (4H/1D EMA50)
+            </label>
+            <label style={{ color: '#e6edf3', fontSize: 12, cursor: 'pointer', display: 'block', marginBottom: 4 }}>
+              <input type="checkbox" checked={request.use_conviction_sizing}
+                onChange={e => setRequest({ use_conviction_sizing: e.target.checked })} style={{ marginRight: 6 }} />
+              Conviction Sizing (Taker Flow + HTF + Funding)
+            </label>
+            <label style={{ color: '#e6edf3', fontSize: 12, cursor: 'pointer', display: 'block' }}>
+              <input type="checkbox" checked={request.use_funding_guard}
+                onChange={e => setRequest({ use_funding_guard: e.target.checked })} style={{ marginRight: 6 }} />
+              Perp Funding Crowding Veto (&gt;0.03%)
+            </label>
+          </Field>
+          <Field label={`Anti-Climax Max Bar (${request.max_climax_atr === 0 ? 'OFF' : request.max_climax_atr + '× ATR'})`}>
+            <input type="range" min={0} max={4} step={0.25} value={request.max_climax_atr}
+              onChange={e => setRequest({ max_climax_atr: +e.target.value })} style={{ width: '100%' }} />
+            <span style={{ color: '#7d8590', fontSize: 10 }}>Skips exhaustion spike bars (&gt; N×ATR body) · 0 = off</span>
           </Field>
           <Field label={`EMA Smooth Period (${request.smooth_period})`}>
             <input type="range" min={3} max={30} step={1} value={request.smooth_period}
@@ -154,6 +216,11 @@ export function Controls() {
             <input type="range" min={0.1} max={5} step={0.1} value={request.risk_per_trade_pct}
               onChange={e => setRequest({ risk_per_trade_pct: +e.target.value })} style={{ width: '100%' }} />
           </Field>
+          <Field label={`Max Leverage (${request.max_leverage}x)`}>
+            <input type="range" min={0.5} max={10} step={0.5} value={request.max_leverage}
+              onChange={e => setRequest({ max_leverage: +e.target.value })} style={{ width: '100%' }} />
+            <span style={{ color: '#7d8590', fontSize: 10 }}>1x = spot (no leverage) · &gt;1x = futures margin cap</span>
+          </Field>
           <Field label={`Taker Fee % (${request.fee_pct === 0 ? '0 — paper trading' : request.fee_pct})`}>
             <input type="range" min={0} max={0.2} step={0.01} value={request.fee_pct}
               onChange={e => setRequest({ fee_pct: +e.target.value })} style={{ width: '100%' }} />
@@ -163,6 +230,16 @@ export function Controls() {
             <input type="range" min={0} max={0.1} step={0.01} value={request.slippage_pct}
               onChange={e => setRequest({ slippage_pct: +e.target.value })} style={{ width: '100%' }} />
             <span style={{ color: '#7d8590', fontSize: 10 }}>0 = pure paper (matches live) · 0.02 = typical market</span>
+          </Field>
+          <Field label={`Post-Loss Cooldown (${request.cooldown_bars === 0 ? 'OFF' : request.cooldown_bars + ' bars'})`}>
+            <input type="range" min={0} max={20} step={1} value={request.cooldown_bars}
+              onChange={e => setRequest({ cooldown_bars: +e.target.value })} style={{ width: '100%' }} />
+            <span style={{ color: '#7d8590', fontSize: 10 }}>Pause new entries after a stop-out · 0 = off</span>
+          </Field>
+          <Field label={`Daily Loss Kill-Switch (${request.max_daily_loss_pct === 0 ? 'OFF' : request.max_daily_loss_pct + '%'})`}>
+            <input type="range" min={0} max={10} step={0.5} value={request.max_daily_loss_pct}
+              onChange={e => setRequest({ max_daily_loss_pct: +e.target.value })} style={{ width: '100%' }} />
+            <span style={{ color: '#7d8590', fontSize: 10 }}>Halt entries for rest of UTC day if daily loss hits cap</span>
           </Field>
         </>
       )}
@@ -180,6 +257,9 @@ export function Controls() {
           <Field label={`Step Bars (${request.step_bars})`}>
             <input type="range" min={50} max={500} step={50} value={request.step_bars}
               onChange={e => setRequest({ step_bars: +e.target.value })} style={{ width: '100%' }} />
+            <span style={{ color: '#7d8590', fontSize: 10 }}>
+              Needs ≥ {request.train_bars + request.test_bars} bars · optimizes params on train, tests strictly OOS
+            </span>
           </Field>
         </>
       )}

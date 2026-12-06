@@ -13,15 +13,17 @@ from backtest.engine.events import Candle
 
 def df_to_candles(df: pd.DataFrame) -> list[Candle]:
     """Convert a standard OHLCV DataFrame to a list of Candle objects."""
+    has_tb = "taker_buy_base" in df.columns
     candles = []
     for ts, row in df.iterrows():
         candles.append(Candle(
-            ts     = int(pd.Timestamp(ts).timestamp()),
-            open   = float(row["open"]),
-            high   = float(row["high"]),
-            low    = float(row["low"]),
-            close  = float(row["close"]),
-            volume = float(row["volume"]),
+            ts             = int(pd.Timestamp(ts).timestamp()),
+            open           = float(row["open"]),
+            high           = float(row["high"]),
+            low            = float(row["low"]),
+            close          = float(row["close"]),
+            volume         = float(row["volume"]),
+            taker_buy_base = float(row["taker_buy_base"]) if has_tb and pd.notna(row["taker_buy_base"]) else 0.0,
         ))
     return candles
 
@@ -32,7 +34,7 @@ def candles_to_df(candles: list[Candle]) -> pd.DataFrame:
         return pd.DataFrame()
     rows = [
         {"open": c.open, "high": c.high, "low": c.low,
-         "close": c.close, "volume": c.volume}
+         "close": c.close, "volume": c.volume, "taker_buy_base": c.taker_buy_base}
         for c in candles
     ]
     idx = pd.to_datetime([c.ts for c in candles], unit="s", utc=True)

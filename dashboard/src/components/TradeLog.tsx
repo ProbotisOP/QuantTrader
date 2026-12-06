@@ -13,7 +13,7 @@ export function TradeLog({ trades }: Props) {
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, fontFamily: 'monospace' }}>
           <thead>
             <tr style={{ color: '#7d8590', borderBottom: '1px solid #30363d' }}>
-              {['#', 'Dir', 'Entry', 'Close', 'PnL', 'PnL%', 'Reason', 'Duration', 'Status'].map(h => (
+              {['#', 'Dir', 'Entry', 'Close', 'PnL', 'PnL%', 'Conv', 'Reason', 'Duration', 'Status'].map(h => (
                 <th key={h} style={{ padding: '4px 8px', textAlign: 'left', whiteSpace: 'nowrap' }}>{h}</th>
               ))}
             </tr>
@@ -32,6 +32,7 @@ export function TradeLog({ trades }: Props) {
                   <td style={{ padding: '3px 8px', color: '#e6edf3' }}>{t.close_price ? `$${t.close_price.toFixed(2)}` : '—'}</td>
                   <td style={{ padding: '3px 8px', color }}>{t.pnl != null ? (t.pnl >= 0 ? `+$${t.pnl.toFixed(2)}` : `-$${Math.abs(t.pnl).toFixed(2)}`) : '—'}</td>
                   <td style={{ padding: '3px 8px', color }}>{t.pnl_pct != null ? `${t.pnl_pct.toFixed(3)}%` : '—'}</td>
+                  <td style={{ padding: '3px 8px', color: '#58a6ff' }}>{t.conviction_score != null ? `${t.conviction_score}/3 (${(t.size_mult ?? 1).toFixed(2)}×)` : '—'}</td>
                   <td style={{ padding: '3px 8px', color: '#7d8590' }}>{t.close_reason || '—'}</td>
                   <td style={{ padding: '3px 8px', color: '#7d8590' }}>{dur}</td>
                   <td style={{ padding: '3px 8px', color, fontWeight: 600 }}>{t.status}</td>

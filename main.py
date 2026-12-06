@@ -70,35 +70,58 @@ async def _paper_trading_loop():
             params  = result.get("params", {})
             tp_pct  = params.get("tp_pct", 0.60)
             sl_pct  = params.get("sl_pct", 0.25)
+            use_atr = params.get("use_atr_stops", True)
+            tp_mult = params.get("tp_atr_mult", 5.0)
+            sl_mult = params.get("sl_atr_mult", 2.0)
 
-            def _make_tp_sl(action: str, entry: float):
+            def _make_tp_sl(action: str, entry: float, atr_val: float = 0.0):
+                if use_atr and atr_val > 0:
+                    tp_d = atr_val * tp_mult
+                    sl_d = atr_val * sl_mult
+                else:
+                    tp_d = entry * (tp_pct / 100.0)
+                    sl_d = entry * (sl_pct / 100.0)
                 if action == "BUY":
-                    return (round(entry * (1 + tp_pct / 100), 2),
-                            round(entry * (1 - sl_pct / 100), 2))
-                return     (round(entry * (1 - tp_pct / 100), 2),
-                            round(entry * (1 + sl_pct / 100), 2))
+                    return (round(entry + tp_d, 2), round(max(0.01, entry - sl_d), 2))
+                return (round(max(0.01, entry - tp_d), 2), round(entry + sl_d, 2))
 
-            # 1. New crossover detected
+            # New expansion crossover detected (gated by 4H HTF confluence + PaperTrader protections)
             if signals:
+                from agents.confluence_layer import compute_htf_trend_series, compute_taker_ratio, evaluate_confluence
                 s = signals[-1]
                 if s["ts"] > paper_trader._last_sig_ts:
-                    tp_live, sl_live = _make_tp_sl(s["action"], price)
-                    paper_trader.on_signal(
-                        signal=s["action"], price=price,
-                        tp=tp_live, sl=sl_live, ts=s["ts"],
+                    df4h = store.get_candles("4h")
+                    htf_arr = compute_htf_trend_series(df4h, df.index, htf_seconds=14400)
+                    tbr_arr = compute_taker_ratio(
+                        df["volume"].values,
+                        df["taker_buy_base"].values if "taker_buy_base" in df.columns else df["volume"].values * 0.0,
                     )
-                    logger.info(f"[paper] live entry {s['action']} @ {price:.2f}  "
-                                f"(crossover was at historical {s['price']:.2f})")
-
-            # 2. Gap-fill
-            cur_sig = result.get("signal", "HOLD")
-            if cur_sig != "HOLD" and paper_trader.open_trade is None:
-                tp_live, sl_live = _make_tp_sl(cur_sig, price)
-                paper_trader.on_signal(
-                    signal=cur_sig, price=price,
-                    tp=tp_live, sl=sl_live,
-                    ts=ts,
-                )
+                    allowed, size_mult, conv_score = evaluate_confluence(
+                        direction             = s["action"],
+                        htf_trend             = int(htf_arr[-1]) if len(htf_arr) else 0,
+                        taker_buy_ratio       = float(tbr_arr[-1]) if len(tbr_arr) else 0.5,
+                        funding_rate          = store.get_funding_rate(),
+                        use_htf_filter        = True,
+                        use_conviction_sizing = True,
+                    )
+                    if allowed:
+                        tp_live, sl_live = _make_tp_sl(s["action"], price, float(s.get("atr") or 0.0))
+                        paper_trader.on_signal(
+                            signal           = s["action"],
+                            price            = price,
+                            tp               = tp_live,
+                            sl               = sl_live,
+                            ts               = s["ts"],
+                            conviction_score = conv_score,
+                            size_mult        = size_mult,
+                            signal_price     = float(s.get("price") or price),
+                            source           = "LIVE",
+                            enforce_guards   = True,
+                        )
+                    else:
+                        paper_trader._last_sig_ts = s["ts"]
+                        paper_trader._save_state()
+                        logger.info(f"[paper] skipped {s['action']} signal (4H counter-trend)")
 
             # ── Telegram notifications ────────────────────────────────────
 
@@ -167,21 +190,55 @@ async def startup():
     df15 = store.get_candles("15m")
     logger.info(f"  15m candles: {len(df15)}  |  price: {df15['close'].iloc[-1]:,.2f}" if not df15.empty else "  No data")
 
-    # Replay all historical signals
+    # Resume persisted live state if present; otherwise replay historical signals once
     try:
-        result  = analyse(df15)
-        signals = result.get("signals_history", [])
-        paper_trader.replay(signals, df15)
-        price = float(df15["close"].iloc[-1])
-        paper_trader.on_price(price, int(time.time()))
-        stats = paper_trader.get_status()["stats"]
-        logger.info(
-            f"[paper] replayed {len(signals)} signals → "
-            f"{stats['total']} trades  "
-            f"{stats['wins']}W / {stats['losses']}L  "
-            f"rate={stats['success_rate']}%"
-        )
-        # Send startup summary to Telegram
+        if paper_trader.has_persisted_state():
+            price = float(df15["close"].iloc[-1])
+            paper_trader.on_price(price, int(time.time()))
+            stats = paper_trader.get_status(current_price=price)["stats"]
+            logger.info(
+                f"[paper] resumed persisted state → eq=${stats['equity']:,.2f}  "
+                f"{stats['total']} trades ({stats['live_trades']} LIVE)  "
+                f"{stats['wins']}W / {stats['losses']}L  rate={stats['success_rate']}%"
+            )
+        else:
+            from agents.confluence_layer import compute_htf_trend_series, compute_taker_ratio, evaluate_confluence
+            result  = analyse(df15)
+            raw_signals = result.get("signals_history", [])
+            df4h = store.get_candles("4h")
+            htf_arr = compute_htf_trend_series(df4h, df15.index, htf_seconds=14400)
+            tbr_arr = compute_taker_ratio(
+                df15["volume"].values,
+                df15["taker_buy_base"].values if "taker_buy_base" in df15.columns else df15["volume"].values * 0.0,
+            )
+            funding = store.get_funding_rate()
+            signals = []
+            for s in raw_signals:
+                bidx = s.get("bar_idx", -1)
+                htf_t = int(htf_arr[bidx]) if 0 <= bidx < len(htf_arr) else 0
+                tbr_v = float(tbr_arr[bidx]) if 0 <= bidx < len(tbr_arr) else 0.5
+                ok, sm, cs = evaluate_confluence(
+                    direction=s["action"],
+                    htf_trend=htf_t,
+                    taker_buy_ratio=tbr_v,
+                    funding_rate=funding,
+                    use_htf_filter=True,
+                    use_conviction_sizing=True,
+                )
+                if ok:
+                    enriched = dict(s)
+                    enriched["size_mult"] = sm
+                    enriched["conviction_score"] = cs
+                    signals.append(enriched)
+            paper_trader.replay(signals, df15)
+            price = float(df15["close"].iloc[-1])
+            paper_trader.on_price(price, int(time.time()))
+            stats = paper_trader.get_status(current_price=price)["stats"]
+            logger.info(
+                f"[paper] replayed {len(signals)} signals → eq=${stats['equity']:,.2f}  "
+                f"{stats['total']} trades  {stats['wins']}W / {stats['losses']}L  "
+                f"rate={stats['success_rate']}%"
+            )
         if chat_id:
             await notify_startup(stats)
     except Exception as exc:

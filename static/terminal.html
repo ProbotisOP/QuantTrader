@@ -853,7 +853,8 @@ function updateLiveOpenTrade(livePrice){
   const ot=_liveOpenTrade;
   if(!ot) return;
 
-  const ur = ot.direction==='BUY' ? livePrice - ot.entry : ot.entry - livePrice;
+  const qty = ot.qty != null ? ot.qty : 1;
+  const ur = (ot.direction==='BUY' ? livePrice - ot.entry : ot.entry - livePrice) * qty;
   const urEl=$('vol-live-pnl');
   if(urEl){
     urEl.textContent=(ur>=0?'+$':'−$')+Math.abs(ur).toFixed(2);

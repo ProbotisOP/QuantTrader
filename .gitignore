@@ -1,1 +1,10 @@
 node_modules
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+charts/paper_state.json
+charts/paper_trades.jsonl
+charts/paper_state.tmp
+charts/backtest_cache/*.parquet

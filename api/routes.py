@@ -24,14 +24,20 @@ class PineRequest(BaseModel):
 
 
 class VolDerivRequest(BaseModel):
-    tf:            str   = "15m"
-    smooth_period: int   = 10
-    use_ema:       bool  = True
-    peak_lookback: int   = 14
-    avg_period:    int   = 7
-    trend_period:  int   = 50
-    tp_pct:        float = 0.60   # take-profit % of entry
-    sl_pct:        float = 0.25   # stop-loss   % of entry
+    tf:                str   = "15m"
+    smooth_period:     int   = 10
+    use_ema:           bool  = True
+    peak_lookback:     int   = 14
+    avg_period:        int   = 7
+    trend_period:      int   = 50
+    tp_pct:            float = 0.60   # take-profit % of entry (when use_atr_stops=False)
+    sl_pct:            float = 0.25   # stop-loss   % of entry (when use_atr_stops=False)
+    use_atr_stops:     bool  = True
+    atr_period:        int   = 14
+    tp_atr_mult:       float = 5.0
+    sl_atr_mult:       float = 2.0
+    use_trend_confirm: bool  = True
+    max_climax_atr:    float = 2.0
 
 
 def attach_routes(app, store):
@@ -66,6 +72,7 @@ def attach_routes(app, store):
         return {
             "ok": True, "ts": int(time.time() * 1000),
             "price": store.get_price(),
+            "funding_rate": store.get_funding_rate(),
             "candles_5m":  len(store.get_candles("5m")),
             "candles_15m": len(store.get_candles("15m")),
             "candles_4h":  len(store.get_candles("4h")),
@@ -91,7 +98,15 @@ def attach_routes(app, store):
     async def paper_reset():
         from agents.paper_trader import paper_trader
         paper_trader.reset()
-        return {"ok": True, "message": "Trade history cleared"}
+        return {"ok": True, "message": "Trade history and persisted state cleared"}
+
+    @app.get("/api/paper/journal")
+    async def paper_journal(limit: int = 200):
+        from agents.paper_trader import paper_trader
+        return {
+            "trades": paper_trader.get_journal(limit=limit),
+            "stats":  paper_trader.get_status(current_price=store.get_price())["stats"],
+        }
 
     @app.get("/api/telegram/status")
     async def telegram_status():
@@ -123,7 +138,8 @@ def attach_routes(app, store):
         if df.empty:
             return JSONResponse({"error": "No candle data"}, status_code=503)
         from agents.volatility_derivative import analyse
-        return analyse(
+        from agents.confluence_layer import compute_htf_trend_series, compute_taker_ratio, get_htf_spec
+        res = analyse(
             df,
             smooth_period=req.smooth_period,
             use_ema=req.use_ema,
@@ -132,7 +148,26 @@ def attach_routes(app, store):
             trend_period=req.trend_period,
             tp_pct=req.tp_pct,
             sl_pct=req.sl_pct,
+            use_atr_stops=req.use_atr_stops,
+            atr_period=req.atr_period,
+            tp_atr_mult=req.tp_atr_mult,
+            sl_atr_mult=req.sl_atr_mult,
+            use_trend_confirm=req.use_trend_confirm,
+            max_climax_atr=req.max_climax_atr,
         )
+        htf_tf, htf_sec = get_htf_spec(tf)
+        htf_df = store.get_candles(htf_tf) if htf_tf in {"5m", "15m", "4h"} else None
+        htf_arr = compute_htf_trend_series(htf_df, df.index, htf_seconds=htf_sec)
+        tbr = compute_taker_ratio(
+            df["volume"].values,
+            df["taker_buy_base"].values if "taker_buy_base" in df.columns else df["volume"].values * 0.0,
+        )
+        res["confluence"] = {
+            "htf_trend":       int(htf_arr[-1]) if len(htf_arr) else 0,
+            "taker_buy_ratio": round(float(tbr[-1]), 4) if len(tbr) else 0.5,
+            "funding_rate":    round(float(store.get_funding_rate()), 6),
+        }
+        return res
 
     @app.post("/api/pine/execute")
     async def pine_execute(req: PineRequest):

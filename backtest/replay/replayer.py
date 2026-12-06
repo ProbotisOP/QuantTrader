@@ -104,13 +104,12 @@ class Replayer:
 
     async def _run(self) -> None:
         n = len(self._candles)
-        # Build signal lookup by timestamp
         sig_by_ts = {s["ts"]: s for s in self._signals}
-        # Build trade lookup by open_ts (first appearance)
-        trade_by_open_ts: dict[int, list[dict]] = {}
+        # Key trades by close_ts so future exit price/PnL are never leaked before closure
+        trade_by_close_ts: dict[int, list[dict]] = {}
         for t in self._trades:
-            k = t.get("open_ts", 0)
-            trade_by_open_ts.setdefault(k, []).append(t)
+            k = t.get("close_ts") or t.get("open_ts", 0)
+            trade_by_close_ts.setdefault(k, []).append(t)
 
         while self._current_bar < n:
             await self._pause_event.wait()
@@ -128,7 +127,7 @@ class Replayer:
                 "candle":     bar,
                 "equity":     eq,
                 "signal":     sig_by_ts.get(bar["t"]),
-                "trades":     trade_by_open_ts.get(bar["t"], []),
+                "trades":     trade_by_close_ts.get(bar["t"], []),
                 "state":      self.state.value,
             }
 

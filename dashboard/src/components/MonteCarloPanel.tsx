@@ -6,6 +6,8 @@ interface Props {
   initialCapital: number;
   trades: unknown[];
   nTrades: number;
+  tpPct?: number;
+  slPct?: number;
 }
 
 interface MCResult {
@@ -260,7 +262,7 @@ function ConsecLossBar({ dist, p50, p95 }: { dist: Record<string, number>; p50: 
   );
 }
 
-export function MonteCarloPanel({ initialCapital, trades }: Props) {
+export function MonteCarloPanel({ initialCapital, trades, tpPct, slPct }: Props) {
   const [result, setResult] = useState<MCResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError]   = useState<string | null>(null);
@@ -275,7 +277,7 @@ export function MonteCarloPanel({ initialCapital, trades }: Props) {
       const r = await fetch('/api/backtest/montecarlo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ n_sims: nSims, fat_tail_alpha: alpha }),
+        body: JSON.stringify({ n_sims: nSims, fat_tail_alpha: alpha, tp_pct: tpPct, sl_pct: slPct }),
       });
       if (!r.ok) {
         const e = await r.json();
@@ -398,7 +400,7 @@ function BootstrapTab({ result, initialCapital }: { result: MCResult; initialCap
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 8, padding: 16 }}>
         <FanChart curves={b.curves_pct} initialCapital={initialCapital}
-          title="Bootstrap Equity Fan — 10,000 reshuffled paths" height={240} />
+          title={`Bootstrap Equity Fan — ${result.n_sims.toLocaleString()} reshuffled paths`} height={240} />
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 14 }}>
         <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 8, padding: 14 }}>

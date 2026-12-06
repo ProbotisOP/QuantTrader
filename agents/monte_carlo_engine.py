@@ -167,7 +167,7 @@ def run(
     _run_regime_switching(result, returns, regimes, initial_capital, n_sims, ruin_threshold, rng)
 
     # ── Method 3: Parametric fat-tail slippage ────────────────────────────────
-    _run_fat_tail(result, returns, statuses, initial_capital, n_sims,
+    _run_fat_tail(result, trades, returns, statuses, initial_capital, n_sims,
                   sl_pct, ruin_threshold, fat_tail_alpha, fat_tail_scale, rng)
 
     return result
@@ -221,7 +221,10 @@ def _run_bootstrap(
     result.dd_p99 = float(np.percentile(max_dd, 99))
 
     # Final equity histogram
-    bins = np.linspace(finals.min(), finals.max(), 40)
+    f_min, f_max = float(finals.min()), float(finals.max())
+    if f_max <= f_min:
+        f_max = f_min + 1.0
+    bins = np.linspace(f_min, f_max, 40)
     counts, edges = np.histogram(finals, bins=bins)
     result.bootstrap_final_hist = {
         "bins":   [round(float(e), 2) for e in edges],
@@ -229,7 +232,8 @@ def _run_bootstrap(
     }
 
     # Drawdown histogram
-    dd_bins = np.linspace(0, max_dd.max(), 40)
+    dd_max = float(max_dd.max())
+    dd_bins = np.linspace(0.0, dd_max if dd_max > 0 else 1.0, 40)
     dd_counts, dd_edges = np.histogram(max_dd, bins=dd_bins)
     result.bootstrap_dd_hist = {
         "bins":   [round(float(e), 3) for e in dd_edges],
@@ -359,6 +363,7 @@ def _run_regime_switching(
 
 def _run_fat_tail(
     result: MonteCarloResult,
+    trades: list[dict],
     returns: np.ndarray,
     statuses: list[str],
     initial_capital: float,
@@ -370,35 +375,41 @@ def _run_fat_tail(
     rng: np.random.Generator,
 ) -> None:
     """
-    Model SL slippage as Pareto(alpha, scale × SL_size).
-    On each simulated LOSS trade, add a random extra slippage draw.
-    The larger the Pareto alpha, the thinner the tail (less extreme slippage).
+    Model SL slippage as Pareto(alpha, scale * trade_SL_dollar_risk).
+    Each trade's SL risk is scaled from its actual entry/sl/qty (never a hardcoded BTC price).
     """
     n = len(returns)
     result.slippage_alpha = alpha
     result.slippage_scale = scale
 
-    # Pareto extra-slippage in $ per unit: scale × SL_size
-    # SL_size = approx sl_pct% of typical entry
-    typical_entry  = 70_000.0   # rough BTC price reference
-    sl_dollar_size = typical_entry * sl_pct / 100.0
-    slippage_base  = sl_dollar_size * scale   # e.g., 5% of $175 = $8.75
+    # Per-trade SL risk in USDT from actual position size
+    sl_risks = np.zeros(n, dtype=float)
+    for i, t in enumerate(trades):
+        entry = float(t.get("entry") or 0.0)
+        sl    = float(t.get("sl") or 0.0)
+        qty   = float(t.get("qty") or 0.0)
+        if entry > 0 and sl > 0 and qty > 0:
+            sl_risks[i] = abs(entry - sl) * qty
+        elif entry > 0 and qty > 0:
+            sl_risks[i] = entry * qty * (sl_pct / 100.0)
+        else:
+            sl_risks[i] = abs(float(t.get("pnl") or 0.0))
 
-    # Pre-generate slippage draws: shape (n_sims, n)
-    # Pareto: numpy uses scale * (1/u^(1/alpha) - 1) — use scipy alternative or manual
-    u        = rng.uniform(0, 1, size=(n_sims, n))
-    # Pareto(alpha, scale=slippage_base): x = slippage_base / (u^(1/alpha))
-    extra_sl = slippage_base / (u ** (1.0 / alpha)) - slippage_base   # heavy tail, min=0
+    positive_risks = sl_risks[sl_risks > 0]
+    fallback_risk = float(np.median(positive_risks)) if len(positive_risks) else initial_capital * 0.01
+    sl_risks = np.where(sl_risks > 0, sl_risks, fallback_risk)
 
-    is_loss = np.array([s == "LOSS" for s in statuses], dtype=bool)   # shape (n,)
+    u = np.clip(rng.uniform(0.0, 1.0, size=(n_sims, n)), 1e-12, 1.0)
+    pareto_mult = (1.0 / (u ** (1.0 / alpha)) - 1.0) * scale
 
-    # Bootstrap with fat-tail slippage on LOSS trades
+    is_loss = np.array([s == "LOSS" for s in statuses], dtype=bool)
+
     idx   = rng.integers(0, n, size=(n_sims, n))
-    draws = returns[idx].copy()   # (n_sims, n)
+    draws = returns[idx].copy()
 
-    # For each drawn LOSS trade, subtract extra slippage
-    drawn_is_loss = is_loss[idx]   # (n_sims, n)
-    draws -= extra_sl * drawn_is_loss
+    drawn_is_loss = is_loss[idx]
+    drawn_sl_risk = sl_risks[idx]
+    draws -= (drawn_sl_risk * pareto_mult) * drawn_is_loss
 
     # Equity curves
     cum    = np.cumsum(draws, axis=1)

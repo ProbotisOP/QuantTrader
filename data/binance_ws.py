@@ -48,6 +48,7 @@ async def _handle_kline(msg: dict):
         "open": float(k["o"]), "high": float(k["h"]),
         "low":  float(k["l"]), "close": float(k["c"]),
         "volume": float(k["v"]),
+        "taker_buy_base": float(k.get("V", 0.0)),
     }
     df = store.get_candles(tf)
     if not df.empty:
